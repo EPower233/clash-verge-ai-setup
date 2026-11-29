@@ -18,7 +18,7 @@
 # 双出口：all = 开 TUN 时一切经 Clash 从「Clash 出口」出去，关 TUN 时一切走「默认出口」；
 #   split = 直连流量走「默认出口」，代理流量（所有节点）走「Clash 出口」。两个出口各是哪块网卡由你选。
 #
-# 会改什么：Clash Verge 的 config.yaml / verge.yaml / profiles.yaml / 全局扩展覆写配置，新增「组合配置」；
+# 会改什么：Clash Verge 的 config.yaml / verge.yaml / profiles.yaml / 全局扩展覆写配置，新增「组合配置」与「安全直连」；
 # 系统时区（并关掉「根据位置自动设置时区」）、网络对时服务器，并关闭物理网卡对应网络服务的 IPv6（防 IPv6 绕过 Clash 导致卡顿和泄露）；
 # 选了双出口时再调整网络服务顺序。
 # 只有和现在不一样的系统设置才会去改，都一样就不要管理员密码。
@@ -76,6 +76,8 @@ done
 VERGE_DIR=${CLASH_DIR:-$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev}
 PROFILE_NAME='组合配置'
 PROFILE_MARKER='# 组合配置'
+SAFE_DIRECT_NAME='安全直连'
+SAFE_DIRECT_MARKER='# 安全直连'
 NTP_SERVER=ntp.aliyun.com
 
 # 默认筛选规则（和 Windows / Linux 版、文档里的模板一致）
@@ -354,48 +356,77 @@ verify() {
     fi
     [[ $mode == all ]] && dual_text="all（开 TUN 时一切走 ${clash_if}，关 TUN 走 ${def_if}）"
     [[ $mode == split ]] && dual_text="split（代理走 ${clash_if}，直连走 ${def_if}）"
+    local cur_uid='' cur_name='' safe_active=0 first
+    cur_uid=$(trim "$(sed -n 's/^current:[[:space:]]*//p' "$VERGE_DIR/profiles.yaml" 2>/dev/null | head -1)")
+    if [[ -n $cur_uid ]]; then
+        read_subscriptions
+        for i in "${!SUB_UID[@]}"; do
+            if [[ ${SUB_UID[i]} == "$cur_uid" ]]; then
+                cur_name=${SUB_NAME[i]:-$cur_uid}
+                if [[ -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]]; then
+                    first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
+                    first=${first#$'\xef\xbb\xbf'}
+                    [[ $first == "$SAFE_DIRECT_MARKER"* ]] && safe_active=1
+                fi
+                break
+            fi
+        done
+    fi
     say ''
-    say "TUN：$([[ -n $tun_if ]] && echo "开（${tun_if}）" || echo 关)；双出口：$dual_text" "$CYAN"
-    # 各层选的节点（从内核的控制接口读）
-    now=$(group_now AI)
-    if [[ -z $now ]]; then mark 跳过 'AI 组选的节点' '读不到：Clash 没在运行，或者当前配置不是「组合配置」'
-    elif [[ $now == REJECT ]]; then mark 失败 'AI 组选的节点' 'AI 组还停在「拒绝」：到 Clash Verge 的代理页给 AI 组选一个节点'
-    else mark 信息 'AI 组选的节点' "$now"; fi
-    now=$(group_now "$GROUP_OTHER")
-    [[ -n $now ]] && mark 信息 '「其他」组选的节点' "$now"
+    say "TUN：$([[ -n $tun_if ]] && echo "开（${tun_if}）" || echo 关)；当前配置：${cur_name:-未知}；双出口：$dual_text" "$CYAN"
+    if (( ! safe_active )); then
+        # 各层选的节点（从内核的控制接口读）
+        now=$(group_now AI)
+        if [[ -z $now ]]; then mark 跳过 'AI 组选的节点' '读不到：Clash 没在运行，或者当前配置不是「组合配置」'
+        elif [[ $now == REJECT ]]; then mark 失败 'AI 组选的节点' 'AI 组还停在「拒绝」：到 Clash Verge 的代理页给 AI 组选一个节点'
+        else mark 信息 'AI 组选的节点' "$now"; fi
+        now=$(group_now "$GROUP_OTHER")
+        [[ -n $now ]] && mark 信息 '「其他」组选的节点' "$now"
+    fi
     if [[ -n $tun_if ]]; then
-        [[ $mode == all && -n $def_if ]] && before=$(nic_bytes "$def_if" 10)
-        c=$(trace https://claude.ai/cdn-cgi/trace)
-        if [[ -z $c ]]; then mark 失败 'Claude 走 AI 节点' '没有响应：AI 组是不是还停在「拒绝」？'
-        elif [[ $(kv loc "$c") =~ ^(CN|HK|MO|RU|IR|KP)$ ]]; then mark 失败 'Claude 走 AI 节点' "出口 $(kv ip "$c") 在 $(kv loc "$c")，这个地区不支持 AI"
-        else mark 通过 'Claude 走 AI 节点' "出口 $(kv ip "$c")，地区 $(kv loc "$c")"; fi
-        c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
-        if [[ -n $c ]]; then mark 信息 '其他网站的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是「其他」层所选节点）"; else mark 失败 '其他网站的出口' '没有响应'; fi
-        # Google 的请求全部走「其他」层，Google 按它认定的地区决定 Gemini 能不能用
-        gl=$(curl -s -m 15 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130 Safari/537.36' -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null | grep -oE '"GL":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
-        if [[ -z $gl ]]; then mark 跳过 'Google 认定的地区' '没取到（YouTube 没有响应）'
-        elif [[ $gl =~ ^(CN|HK|MO)$ ]]; then mark 失败 'Google 认定的地区' "Google 认为你在 ${gl}，Gemini 等 Google AI 可能用不了：给「其他」层换一个支持 AI 的地区的节点"
-        else mark 通过 'Google 认定的地区' "${gl}（Google 的请求都走「其他」层）"; fi
-        c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
-        if [[ -n $c ]]; then mark 信息 '国内网站直连' "$(trim "$c")"; else mark 失败 '国内网站直连' '没有响应'; fi
-        a=$(dns_a claude.ai)
-        if [[ $a == 198.18.* ]]; then mark 通过 'DNS 被 Clash 接管' "查询拿到假 IP $a"; else mark 失败 'DNS 被 Clash 接管' "拿到的是 ${a:-（没有结果）}"; fi
-        # 浏览器等程序用的是系统解析器，它发给系统 DNS 的查询也要被接管；用随机子域名，免得读到缓存
-        a=$(dscacheutil -q host -a name "verify-$RANDOM$RANDOM.claude.ai" 2>/dev/null | awk '$1 == "ip_address:" { print $2; exit }')
-        if [[ $a == 198.18.* ]]; then mark 通过 '系统 DNS 也被 Clash 接管' "系统解析拿到假 IP $a"
-        else mark 失败 '系统 DNS 也被 Clash 接管' "系统解析拿到的是 ${a:-（没有结果）}：系统 DNS 绕过了 Clash，查询会泄露、结果可能被污染。在 Clash Verge 里关掉再打开一次 TUN（它开 TUN 时会临时接管系统 DNS）"; fi
-        if command -v dig >/dev/null 2>&1; then
-            w=$(dig +short TXT whoami.ds.akahelp.net 2>/dev/null | tr -d '"' | grep '^ecs' | tr '\n' ' ')
-            if [[ -n $w ]]; then mark 信息 'Clash 自己的境外查询出口' "$w"; else mark 跳过 'Clash 自己的境外查询出口' '查询没有返回'; fi
+        if (( safe_active )); then
+            if [[ -z $(trace https://claude.ai/cdn-cgi/trace) ]]; then mark 通过 '安全直连已拦截 AI（claude.ai）' '连接已拒绝，未用真实 IP 发出'
+            else mark 失败 '安全直连未拦住 AI' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
+            if [[ -z $(curl -sI -m 8 https://www.google.com/generate_204 2>/dev/null) ]]; then mark 通过 '安全直连已拦截 Google' '连接已拒绝，未用真实 IP 发出'
+            else mark 失败 '安全直连未拦住 Google' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
+            if [[ -z $(curl -sI -m 8 https://www.bing.com/ 2>/dev/null) ]]; then mark 通过 '安全直连已拦截必应' '连接已拒绝，未用真实 IP 发出'
+            else mark 失败 '安全直连未拦住必应' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
+            c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
+            if [[ -n $c ]]; then mark 通过 '其余网站正常直连' "$(trim "$c")"; else mark 失败 '其余网站正常直连' '没有响应'; fi
         else
-            mark 跳过 'Clash 自己的境外查询出口' '没有 dig'
+            [[ $mode == all && -n $def_if ]] && before=$(nic_bytes "$def_if" 10)
+            c=$(trace https://claude.ai/cdn-cgi/trace)
+            if [[ -z $c ]]; then mark 失败 'Claude 走 AI 节点' '没有响应：AI 组是不是还停在「拒绝」？'
+            elif [[ $(kv loc "$c") =~ ^(CN|HK|MO|RU|IR|KP)$ ]]; then mark 失败 'Claude 走 AI 节点' "出口 $(kv ip "$c") 在 $(kv loc "$c")，这个地区不支持 AI"
+            else mark 通过 'Claude 走 AI 节点' "出口 $(kv ip "$c")，地区 $(kv loc "$c")"; fi
+            c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
+            if [[ -n $c ]]; then mark 信息 '其他网站的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是「其他」层所选节点）"; else mark 失败 '其他网站的出口' '没有响应'; fi
+            # Google 的请求全部走「其他」层，Google 按它认定的地区决定 Gemini 能不能用
+            gl=$(curl -s -m 15 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130 Safari/537.36' -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null | grep -oE '"GL":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
+            if [[ -z $gl ]]; then mark 跳过 'Google 认定的地区' '没取到（YouTube 没有响应）'
+            elif [[ $gl =~ ^(CN|HK|MO)$ ]]; then mark 失败 'Google 认定的地区' "Google 认为你在 ${gl}，Gemini 等 Google AI 可能用不了：给「其他」层换一个支持 AI 的地区的节点"
+            else mark 通过 'Google 认定的地区' "${gl}（Google 的请求都走「其他」层）"; fi
+            c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
+            if [[ -n $c ]]; then mark 信息 '国内网站直连' "$(trim "$c")"; else mark 失败 '国内网站直连' '没有响应'; fi
+            a=$(dns_a claude.ai)
+            if [[ $a == 198.18.* ]]; then mark 通过 'DNS 被 Clash 接管' "查询拿到假 IP $a"; else mark 失败 'DNS 被 Clash 接管' "拿到的是 ${a:-（没有结果）}"; fi
+            # 浏览器等程序用的是系统解析器，它发给系统 DNS 的查询也要被接管；用随机子域名，免得读到缓存
+            a=$(dscacheutil -q host -a name "verify-$RANDOM$RANDOM.claude.ai" 2>/dev/null | awk '$1 == "ip_address:" { print $2; exit }')
+            if [[ $a == 198.18.* ]]; then mark 通过 '系统 DNS 也被 Clash 接管' "系统解析拿到假 IP $a"
+            else mark 失败 '系统 DNS 也被 Clash 接管' "系统解析拿到的是 ${a:-（没有结果）}：系统 DNS 绕过了 Clash，查询会泄露、结果可能被污染。在 Clash Verge 里关掉再打开一次 TUN（它开 TUN 时会临时接管系统 DNS）"; fi
+            if command -v dig >/dev/null 2>&1; then
+                w=$(dig +short TXT whoami.ds.akahelp.net 2>/dev/null | tr -d '"' | grep '^ecs' | tr '\n' ' ')
+                if [[ -n $w ]]; then mark 信息 'Clash 自己的境外查询出口' "$w"; else mark 跳过 'Clash 自己的境外查询出口' '查询没有返回'; fi
+            else
+                mark 跳过 'Clash 自己的境外查询出口' '没有 dig'
+            fi
+            if [[ $mode == all && -n $def_if ]]; then
+                sent=$(( $(nic_bytes "$def_if" 10) - ${before:-0} ))
+                if (( sent < 65536 )); then mark 通过 "默认出口（${def_if}）基本不发数据" "测试期间只发出 $(( sent / 1024 )) KB"
+                else mark 失败 "默认出口（${def_if}）基本不发数据" "测试期间发出 $(( sent / 1024 )) KB"; fi
+            fi
+            if [[ $mode == split && -n $def_if ]]; then test_split_exit "$clash_if" "$def_if"; fi
         fi
-        if [[ $mode == all && -n $def_if ]]; then
-            sent=$(( $(nic_bytes "$def_if" 10) - ${before:-0} ))
-            if (( sent < 65536 )); then mark 通过 "默认出口（${def_if}）基本不发数据" "测试期间只发出 $(( sent / 1024 )) KB"
-            else mark 失败 "默认出口（${def_if}）基本不发数据" "测试期间发出 $(( sent / 1024 )) KB"; fi
-        fi
-        if [[ $mode == split && -n $def_if ]]; then test_split_exit "$clash_if" "$def_if"; fi
     else
         mark 跳过 'Claude / DNS 相关检查' 'TUN 关着时这些请求会直连出去，所以不测；打开 TUN 后再运行一次 --verify'
         c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
@@ -760,6 +791,212 @@ for n in private reject proxy direct lancidr cncidr telegramcidr; do
     RULE_CDN+=("https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/$n.txt")
 done
 
+# ───────────── 安全直连模板（不挂代理时用，封死 AI / Google / 必应，其余全部直连） ─────────────
+IFS= read -r -d '' SAFE_TEMPLATE <<'YAML' || true
+# 安全直连（由 setup-clash-ai-macos.sh 生成）：不使用代理节点（例如离开校园网、不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
+# 高风控服务（AI、Google 全系、必应）在 DNS 与连接两层直接 REJECT，防止真实 IP 与账号 Cookie 泄露；其余流量全部直连。
+# 注意：不要切到 Clash Verge 首页的「直连（Direct）」模式——Mihomo 的 Direct 模式会跳过所有规则，拦不住任何请求。
+
+mode: rule
+ipv6: false
+unified-delay: true
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+{{SAFE_PROXIES}}proxy-groups:
+{{SAFE_GROUP}}  # 广告开关：PASS = 关闭（继续往下匹配），REJECT = 开启。
+  - name: 广告拦截
+    type: select
+    proxies: {{AD_PROXIES}}
+  # 万一误切到「全局」模式时的兜底，日常请保持在「规则」模式。
+  - name: GLOBAL
+    type: select
+    proxies: [{{SAFE_TARGET}}, REJECT]
+
+rule-providers:
+  ai-inline:
+    type: inline
+    behavior: classical
+    payload:
+      # Net.Coffee「Claude Code 域名分流规则大全」
+      - DOMAIN-SUFFIX,anthropic.com
+      - DOMAIN-SUFFIX,claude.ai
+      - DOMAIN-SUFFIX,claude.com
+      - DOMAIN-SUFFIX,clau.de
+      - DOMAIN-SUFFIX,claudemcpclient.com
+      - DOMAIN-SUFFIX,claudemcpcontent.com
+      - DOMAIN-SUFFIX,claudeusercontent.com
+      - DOMAIN,servd-anthropic-website.b-cdn.net
+      - DOMAIN,anthropic.com.cdn.cloudflare.net
+      - DOMAIN,anthropic.auth0.com
+      - DOMAIN,anthropic-com.ghost.io
+      - DOMAIN-SUFFIX,sentry.io
+      - DOMAIN-SUFFIX,statsigapi.net
+      - DOMAIN,browser-intake-us5-datadoghq.com
+      - DOMAIN-KEYWORD,datadog
+      - DOMAIN-KEYWORD,sift
+      - DOMAIN-SUFFIX,intercom.io
+      - DOMAIN-SUFFIX,intercomcdn.com
+      - DOMAIN,cdn.usefathom.com
+      # 功能开关
+      - DOMAIN,api.statsig.com
+      - DOMAIN-SUFFIX,featuregates.org
+      # AI 登录和验证码（多家 AI 共用）
+      - DOMAIN,challenges.cloudflare.com
+      - DOMAIN-SUFFIX,hcaptcha.com
+      - DOMAIN-SUFFIX,arkoselabs.com
+      - DOMAIN-SUFFIX,funcaptcha.com
+      - DOMAIN,appleid.apple.com
+      - DOMAIN,idmsa.apple.com
+      - DOMAIN,appleid.cdn-apple.com
+      - DOMAIN-SUFFIX,stripe.com
+      - DOMAIN-SUFFIX,stripe.network
+      # 上游 AI 列表没收的
+      - DOMAIN-SUFFIX,character.ai
+      - DOMAIN-SUFFIX,characterai.io
+      - DOMAIN-SUFFIX,suno.com
+      - DOMAIN-SUFFIX,suno.ai
+      - DOMAIN,sydney.bing.com
+      - DOMAIN,edgeservices.bing.com
+      # 你自己要拦住的 AI 域名写在这里
+  ai-exclude:
+    type: inline
+    behavior: domain
+    payload:
+      - '+.liveperson.net'
+      - '+.lpsnmedia.net'
+      - '+.envato.com'
+      - '+.envato-static.com'
+      - '+.envatousercontent.com'
+      - '+.themeforest.net'
+  ai-list:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml'
+    path: ./ruleset/meta-ai-noncn.yaml
+    interval: 86400
+  loyal-private:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/private.txt'
+    path: ./ruleset/loyal-private.yaml
+    interval: 86400
+  loyal-reject:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt'
+    path: ./ruleset/loyal-reject.yaml
+    interval: 86400
+  loyal-lancidr:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/lancidr.txt'
+    path: ./ruleset/loyal-lancidr.yaml
+    interval: 86400
+
+rules:
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  # 高风控项一律 REJECT：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / 必应。
+  - GEOSITE,google,REJECT
+  - RULE-SET,ai-inline,REJECT
+  - GEOSITE,anthropic,REJECT
+  - RULE-SET,ai-exclude,{{SAFE_TARGET}}
+  - RULE-SET,ai-list,REJECT
+  - GEOSITE,category-ai-!cn,REJECT
+  - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
+  - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
+  - IP-ASN,399358,REJECT,no-resolve
+  - DOMAIN-SUFFIX,bing.com,REJECT
+  # 局域网、广告拦截与其余全部直连
+  - RULE-SET,loyal-private,{{SAFE_TARGET}}
+  - RULE-SET,loyal-reject,广告拦截
+  - RULE-SET,loyal-lancidr,{{SAFE_TARGET}},no-resolve
+  - MATCH,{{SAFE_TARGET}}
+
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - '*.lan'
+    - '*.local'
+    - '*.localdomain'
+    - '*.home.arpa'
+    - '*.localhost'
+    - '*.test'
+    - '*.example'
+    - '*.invalid'
+    - '+.pool.ntp.org'
+    - 'time.*.com'
+    - 'time.*.gov'
+    - 'time.*.edu.cn'
+    - 'time.apple.com'
+    - 'time.*.apple.com'
+    - 'time1.*.com'
+    - 'time2.*.com'
+    - 'time3.*.com'
+    - 'time4.*.com'
+    - 'time5.*.com'
+    - 'time6.*.com'
+    - 'time7.*.com'
+    - 'ntp.*.com'
+    - 'ntp1.*.com'
+    - 'ntp2.*.com'
+    - 'ntp3.*.com'
+    - 'ntp4.*.com'
+    - 'ntp5.*.com'
+    - 'ntp6.*.com'
+    - 'ntp7.*.com'
+    - '*.time.edu.cn'
+    - '*.ntp.org.cn'
+    - 'time1.cloud.tencent.com'
+    - '*.msftconnecttest.com'
+    - '*.msftncsi.com'
+    - 'captive.apple.com'
+    - 'stun.*.*'
+    - 'stun.*.*.*'
+    - 'localhost.ptlogin2.qq.com'
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  direct-nameserver: {{SAFE_DNS}}
+  direct-nameserver-follow-policy: true
+  nameserver: {{SAFE_DNS}}
+  nameserver-policy:
+    'rule-set:ai-exclude': {{SAFE_DNS}}
+    'geosite:google': 'rcode://refused'
+    'rule-set:ai-inline': 'rcode://refused'
+    'geosite:anthropic': 'rcode://refused'
+    'rule-set:ai-list': 'rcode://refused'
+    'geosite:category-ai-!cn': 'rcode://refused'
+    '+.bing.com': 'rcode://refused'
+    'rule-set:loyal-private': [{{SAFE_PRIVATE_DNS}}]
+
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, '8080-8880']
+    TLS:
+      ports: [443, 8443, 9443]
+  skip-domain:
+    - +.apple.co
+    - Mijia Cloud
+    - dlg.io.mi.com
+    - +.oray.com
+    - +.sunlogin.net
+    - +.push.apple.com
+YAML
+SAFE_TEMPLATE=${SAFE_TEMPLATE%$'\n'}
+
 # ───────────── 系统设置（需要管理员） ─────────────
 current_timezone() { readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##'; }
 auto_timezone_on() { [[ $(defaults read /Library/Preferences/com.apple.timezone.auto Active 2>/dev/null) == 1 ]]; }
@@ -1072,8 +1309,28 @@ main() {
     profile=${profile//'{{DIRECT_DNS}}'/$direct_dns}
     profile=${profile//'{{PRIVATE_DNS}}'/$private_dns}
 
-    # 用内核检查生成的配置
-    local mihomo='' check out
+    # 生成「安全直连」配置（不挂代理时一键切换，封死 AI / Google / 必应防真实 IP 泄露，其余全部直连）
+    local safe_proxies='' safe_group='' safe_target='DIRECT' safe_profile
+    local safe_dns="['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
+    local safe_private_dns="'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
+    if [[ $DUAL_EXIT != no ]]; then
+        printf -v safe_proxies "# 双出口下显式绑定两块网卡的直连出口：无论插着默认出口还是只连着 Clash 出口（例如离开校园网只用普通 Wi-Fi），「直连」组都会自动选能通的那块。\nproxies:\n  - name: 直连-默认\n    type: direct\n    interface-name: %s\n  - name: 直连-备用\n    type: direct\n    interface-name: %s\n\n" \
+            "$(yq "$DEFAULT_IF")" "$(yq "$CLASH_IF")"
+        printf -v safe_group "  # 直连层：优先走默认出口，断线（如拔掉网线离开校园网）后 15 秒内自动切到另一块网卡，恢复后自动切回。\n  - name: 直连\n    type: fallback\n    proxies: [直连-默认, 直连-备用]\n    url: http://connectivitycheck.platform.hicloud.com/generate_204\n    interval: 15\n"
+        safe_target='直连'
+        safe_dns="['https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连']"
+        safe_private_dns="$(yq "$LAN_DNS"), 'https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连'"
+    fi
+    safe_profile=$SAFE_TEMPLATE
+    safe_profile=${safe_profile//'{{SAFE_PROXIES}}'/$safe_proxies}
+    safe_profile=${safe_profile//'{{SAFE_GROUP}}'/$safe_group}
+    safe_profile=${safe_profile//'{{AD_PROXIES}}'/$ad_proxies}
+    safe_profile=${safe_profile//'{{SAFE_TARGET}}'/$safe_target}
+    safe_profile=${safe_profile//'{{SAFE_DNS}}'/$safe_dns}
+    safe_profile=${safe_profile//'{{SAFE_PRIVATE_DNS}}'/$safe_private_dns}
+
+    # 用内核检查生成的两份配置
+    local mihomo='' check safe_check out
     APP=$(find_app)
     if [[ -n $MIHOMO ]]; then
         [[ -x $MIHOMO ]] || die "--mihomo 指定的「${MIHOMO}」不能执行。"
@@ -1084,22 +1341,27 @@ main() {
         done
     fi
     check=$(mktemp "${TMPDIR:-/tmp}/combined-profile.XXXXXX") || die '建不了临时文件。'
+    safe_check=$(mktemp "${TMPDIR:-/tmp}/safe-direct.XXXXXX") || { rm -f "$check"; die '建不了临时文件。'; }
     printf '%s\n' "$profile" > "$check"
+    printf '%s\n' "$safe_profile" > "$safe_check"
     if [[ -n $mihomo ]]; then
-        out=$("$mihomo" -t -d "$VERGE_DIR" -f "$check" 2>&1)
-        [[ $out == *'test is successful'* ]] || { rm -f "$check"; die "内核检查没通过，什么都没改："$'\n'"$out"; }
-        say '内核检查通过。' "$GREEN"
+        for k in "$check" "$safe_check"; do
+            out=$("$mihomo" -t -d "$VERGE_DIR" -f "$k" 2>&1)
+            [[ $out == *'test is successful'* ]] || { rm -f "$check" "$safe_check"; die "内核检查没通过（${k##*/}），什么都没改："$'\n'"$out"; }
+        done
+        say '内核检查通过（组合配置 + 安全直连）。' "$GREEN"
     else
         say '没找到 verge-mihomo，跳过内核检查（Clash Verge.app 不在「应用程序」里时用 --mihomo 指定内核）。' "$YELLOW"
     fi
 
     if (( DRY_RUN )); then
-        local preview="${TMPDIR:-/tmp}/Combined-Profile.preview.yaml"
+        local preview="${TMPDIR:-/tmp}/Combined-Profile.preview.yaml" safe_preview="${TMPDIR:-/tmp}/Safe-Direct.preview.yaml"
         mv -f "$check" "$preview"
-        say "演练结束，生成的配置在 ${preview}，什么都没改。" "$GREEN"
+        mv -f "$safe_check" "$safe_preview"
+        say "演练结束，生成的配置在 ${preview} 和 ${safe_preview}，什么都没改。" "$GREEN"
         exit 0
     fi
-    rm -f "$check"
+    rm -f "$check" "$safe_check"
 
     # 需要管理员的步骤先拿到 sudo，拿不到就什么都不改（放在退出 Clash Verge 之前，免得输密码时一直断着代理）
     SUDO=()
@@ -1213,14 +1475,16 @@ main() {
         say '注意：全局扩展脚本（profiles/Script.js）不是默认内容，它可能改写规则或 DNS，请检查。' "$YELLOW"
     fi
 
-    # 组合配置：已有就原地更新，没有就新建，并设为当前配置
+    # 组合配置与安全直连：已有就原地更新，没有就新建，并将「组合配置」设为当前配置
     read_subscriptions
     existing=-1
+    local existing_safe=-1 safe_uid='' safe_file=''
     for i in "${!SUB_UID[@]}"; do
         [[ ${SUB_TYPE[i]} == local && -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]] || continue
         first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
         first=${first#$'\xef\xbb\xbf'}
-        [[ $first == "$PROFILE_MARKER"* ]] && { existing=$i; break; }
+        [[ $first == "$PROFILE_MARKER"* && $existing -lt 0 ]] && existing=$i
+        [[ $first == "$SAFE_DIRECT_MARKER"* && $existing_safe -lt 0 ]] && existing_safe=$i
     done
     load_lines "$VERGE_DIR/profiles.yaml"
     if (( existing >= 0 )); then
@@ -1243,6 +1507,31 @@ main() {
         say "新建组合配置（${file}）"
     fi
     printf '%s\n' "$profile" > "$VERGE_DIR/profiles/$file" || die '写组合配置失败。'
+
+    if (( existing_safe >= 0 )); then
+        safe_uid=${SUB_UID[existing_safe]} safe_file=${SUB_FILE[existing_safe]}
+        cp -p "$VERGE_DIR/profiles/$safe_file" "$backup/profiles/"
+        say "更新已有的安全直连配置（${safe_file}）"
+    else
+        while true; do
+            safe_uid="L$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 11)"
+            [[ $safe_uid != "$uid" ]] && break
+        done
+        safe_file="$safe_uid.yaml"
+        local -a safe_item=("- uid: $safe_uid" '  type: local' "  name: $SAFE_DIRECT_NAME" "  file: $safe_file" '  desc: 纯直连且封死 AI / Google / 必应（保持规则模式与 TUN 开启）' "  updated: $(date +%s)")
+        items_at=-1
+        for i in "${!LINES[@]}"; do
+            [[ ${LINES[i]} =~ ^items:[[:space:]]*\[\][[:space:]]*$ ]] && LINES[i]='items:'
+            [[ ${LINES[i]} == 'items:' ]] && { items_at=$i; break; }
+        done
+        if (( items_at < 0 )); then LINES+=('items:'); items_at=$(( ${#LINES[@]} - 1 )); fi
+        insert_at=${#LINES[@]}
+        for (( i = items_at + 1; i < ${#LINES[@]}; i++ )); do [[ ${LINES[i]} =~ ^[A-Za-z_]+: ]] && { insert_at=$i; break; }; done
+        LINES=("${LINES[@]:0:insert_at}" "${safe_item[@]}" "${LINES[@]:insert_at}")
+        say "新建安全直连配置（${safe_file}）"
+    fi
+    printf '%s\n' "$safe_profile" > "$VERGE_DIR/profiles/$safe_file" || die '写安全直连配置失败。'
+
     cur=-1; for i in "${!LINES[@]}"; do [[ ${LINES[i]} == current:* ]] && { cur=$i; break; }; done
     if (( cur >= 0 )); then LINES[cur]="current: $uid"; else LINES=("current: $uid" "${LINES[@]}"); fi
     save_lines "$VERGE_DIR/profiles.yaml" || die '写 profiles.yaml 失败。'
@@ -1263,6 +1552,7 @@ main() {
     say '     「其他」组也要选好：Google（包括 Gemini）都走它，选一个在支持 Gemini 的地区、能正常打开 Google 的节点。'
     if ifconfig 2>/dev/null | grep -q 'inet 198\.18\.0\.1 '; then say '  3. 确认首页的「虚拟网卡模式」（TUN）开着（现在是开的）。'
     else say '  3. 回首页打开「虚拟网卡模式」（TUN；第一次会要求安装服务）。'; fi
+    say '     不使用校园网 / 不想挂代理时，在「订阅」页点一下「安全直连」（保持「规则」模式与 TUN 开启，勿切首页的「直连」模式），即可全部直连并封死 AI / Google / 必应防泄露。'
     say '  然后运行  bash setup-clash-ai-macos.sh --verify  检查。'
     say '  浏览器也要关掉 HTTP/3（chrome://flags/#enable-quic → Disabled）和安全 DNS，并在「系统设置 → 隐私与安全性 → 定位服务」关掉浏览器的定位权限。' "$YELLOW"
     say "  恢复原样：退出 Clash Verge，把 $backup 里的文件拷回 ${VERGE_DIR}（原来的时区、对时、IPv6 和网络服务顺序记在同目录的 system-state.txt 里；恢复 IPv6 用 sudo networksetup -setv6automatic '网络服务名'）。"
