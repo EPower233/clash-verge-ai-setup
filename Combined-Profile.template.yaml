@@ -1,5 +1,6 @@
 # 组合配置模板：订阅只当节点来源；三层 DNS / AI / 其他 各选各的节点。
 # 端口和 TUN 由 Clash Verge 的基础设置提供，这里不写。尖括号 <…> 是要替换的地方。
+# 注意：Clash Verge Rev 2.5.10+ 的服务模式运行在隔离沙盒目录中，拦截本地 type: file 路径；推荐直接用脚本自动内联节点（type: inline），或在此处将订阅的 proxies 粘贴到 payload 下。
 
 mode: rule
 ipv6: false
@@ -8,25 +9,25 @@ profile:
   store-selected: true
   store-fake-ip: true
 
-# 每个订阅一段：名字自己起（会成为节点名前缀），path 填这个订阅在 profiles 目录里的文件名。
+# 每个订阅一段：名字自己起（会成为节点名前缀），把订阅文件 proxies: 下面的节点列表缩进后粘贴到 payload: 下。
 # 只有一个订阅就删掉「订阅B」这段，并把下面所有 use 里的「订阅B」去掉；订阅更多就照样往下加。
 proxy-providers:
   订阅A:
-    type: file
-    path: ./profiles/<订阅A的文件名>.yaml
-    interval: 3600
+    type: inline
     exclude-filter: '剩余|到期|套餐|官网|客服|邮箱|重置|过期|支持AI|Traffic|Expire|Reset'
     exclude-type: 'direct'
     override:
       additional-prefix: '[订阅A] '
+    payload:
+      # - { name: 示例节点, type: ss, server: 1.2.3.4, port: 8388, cipher: aes-256-gcm, password: xxx }
   订阅B:
-    type: file
-    path: ./profiles/<订阅B的文件名>.yaml
-    interval: 3600
+    type: inline
     exclude-filter: '剩余|到期|套餐|官网|客服|邮箱|重置|过期|支持AI|Traffic|Expire|Reset'
     exclude-type: 'direct'
     override:
       additional-prefix: '[订阅B] '
+    payload:
+      # - { name: 示例节点, type: ss, server: 1.2.3.4, port: 8388, cipher: aes-256-gcm, password: xxx }
 
 proxy-groups:
   # AI 层：第一项是「拒绝」，没选过或选中的节点消失时直接断开，不会悄悄换出口。
@@ -57,11 +58,12 @@ proxy-groups:
     use: [订阅A, 订阅B]
 
 rule-providers:
-  ai-inline:
+  # AI 本体与海外专属身份核验（KYC）：挂代理时走 AI 保证同出口 IP；切「安全直连」时直接 REJECT 防泄露。
+  ai-core:
     type: inline
     behavior: classical
     payload:
-      # Net.Coffee「Claude Code 域名分流规则大全」
+      # Claude / Anthropic
       - DOMAIN-SUFFIX,anthropic.com
       - DOMAIN-SUFFIX,claude.ai
       - DOMAIN-SUFFIX,claude.com
@@ -73,18 +75,28 @@ rule-providers:
       - DOMAIN,anthropic.com.cdn.cloudflare.net
       - DOMAIN,anthropic.auth0.com
       - DOMAIN,anthropic-com.ghost.io
-      - DOMAIN-SUFFIX,sentry.io
-      - DOMAIN-SUFFIX,statsigapi.net
-      - DOMAIN,browser-intake-us5-datadoghq.com
-      - DOMAIN-KEYWORD,datadog
-      - DOMAIN-KEYWORD,sift
-      - DOMAIN-SUFFIX,intercom.io
-      - DOMAIN-SUFFIX,intercomcdn.com
-      - DOMAIN,cdn.usefathom.com
-      # 功能开关
-      - DOMAIN,api.statsig.com
-      - DOMAIN-SUFFIX,featuregates.org
-      # AI 登录和验证码（多家 AI 共用，和 AI 页面同一个出口，验证才不会因 IP 不一致失败）。Google 的登录和验证码跟着 Google 走「其他」。
+      # AI 身份与资格核验（KYC：Claude / OpenAI 用的 Persona、Gemini 等用的 SheerID，以及常见海外证件核验）
+      - DOMAIN-SUFFIX,withpersona.com
+      - DOMAIN-SUFFIX,personacdn.com
+      - DOMAIN-SUFFIX,persona-cdn.com
+      - DOMAIN-SUFFIX,sheerid.com
+      - DOMAIN-SUFFIX,onfido.com
+      - DOMAIN-SUFFIX,veriff.com
+      - DOMAIN-SUFFIX,veriff.me
+      - DOMAIN-SUFFIX,jumio.com
+      # 上游 AI 列表没收的 AI 服务与必应 Copilot 接口
+      - DOMAIN-SUFFIX,character.ai
+      - DOMAIN-SUFFIX,characterai.io
+      - DOMAIN-SUFFIX,suno.com
+      - DOMAIN-SUFFIX,suno.ai
+      - DOMAIN,sydney.bing.com
+      - DOMAIN,edgeservices.bing.com
+      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层，切「安全直连」时也会自动封死）
+  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保证过盾/绑卡与 AI 页面同一出口 IP）；切「安全直连」时放行直连不误伤日常网站。
+  ai-auth:
+    type: inline
+    behavior: classical
+    payload:
       - DOMAIN,challenges.cloudflare.com
       - DOMAIN-SUFFIX,hcaptcha.com
       - DOMAIN-SUFFIX,arkoselabs.com
@@ -94,14 +106,17 @@ rule-providers:
       - DOMAIN,appleid.cdn-apple.com
       - DOMAIN-SUFFIX,stripe.com
       - DOMAIN-SUFFIX,stripe.network
-      # 上游 AI 列表没收的
-      - DOMAIN-SUFFIX,character.ai
-      - DOMAIN-SUFFIX,characterai.io
-      - DOMAIN-SUFFIX,suno.com
-      - DOMAIN-SUFFIX,suno.ai
-      - DOMAIN,sydney.bing.com
-      - DOMAIN,edgeservices.bing.com
-      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层）
+      - DOMAIN-SUFFIX,stripecdn.com
+      - DOMAIN-SUFFIX,sentry.io
+      - DOMAIN-SUFFIX,statsigapi.net
+      - DOMAIN,api.statsig.com
+      - DOMAIN-SUFFIX,featuregates.org
+      - DOMAIN,browser-intake-us5-datadoghq.com
+      - DOMAIN-KEYWORD,datadog
+      - DOMAIN-KEYWORD,sift
+      - DOMAIN-SUFFIX,intercom.io
+      - DOMAIN-SUFFIX,intercomcdn.com
+      - DOMAIN,cdn.usefathom.com
   ai-exclude:
     type: inline
     behavior: domain
@@ -185,12 +200,14 @@ rules:
   # Google 整个走「其他」，包括 Gemini、AI Studio 和 Google 登录：Google 按账号判断地区，同一个账号的请求要从同一个出口出去；
   # 上游还把 Google 一部分国内能连的域名放进了直连，会带着账号 Cookie 暴露真实 IP。所以「其他」层要选一个能正常用 Google 的节点。
   - GEOSITE,google,其他
-  # AI 层：自己写的 Claude 清单最先匹配，不依赖上游。
-  - RULE-SET,ai-inline,AI
+  # AI 层：自己写的 AI + KYC 清单与配套验证清单最先匹配，不依赖上游。
+  - RULE-SET,ai-core,AI
+  - RULE-SET,ai-auth,AI
   - GEOSITE,anthropic,AI
-  # 上游 AI 列表里收得太宽的两家送去「其他」，其余进 AI 层。
+  # 上游 AI 列表里收得太宽的两家送去「其他」，其余进 AI 层（同时加内置 geosite 离线兜底，防首次启动规则集未下好时漏出）。
   - RULE-SET,ai-exclude,其他
   - RULE-SET,ai-list,AI
+  - GEOSITE,category-ai-!cn,AI
   # Anthropic 的 IP 段兜底：域名规则失效时的最后一道防线。
   - IP-CIDR,160.79.104.0/21,AI,no-resolve
   - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
@@ -198,7 +215,7 @@ rules:
   # 通用规则：Loyalsoldier。
   - RULE-SET,loyal-private,DIRECT
   - RULE-SET,loyal-reject,广告拦截
-  # 必应整个走「其他」：上游把它一部分国内能连的域名放进了直连，这些请求会带着账号 Cookie 从你的真实 IP 出去。
+  # 挂代理时必应整个走「其他」，稳定使用国际版搜索，避免被国内 CDN 跳回特供版。
   - DOMAIN-SUFFIX,bing.com,其他
   - RULE-SET,loyal-proxy,其他
   - RULE-SET,loyal-direct,DIRECT
@@ -270,10 +287,12 @@ dns:
   # DNS 规则表（从上往下匹配）
   nameserver-policy:
     'rule-set:ai-exclude': ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
-    # 1. AI 清单 + 你自己加的域名 → AI 层节点
-    'rule-set:ai-inline': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    # 1. AI 本体、KYC、配套登录验证 → AI 层节点
+    'rule-set:ai-core': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'rule-set:ai-auth': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     # 2. 局域网、私有域名 → 系统 DNS（带国内加密 DNS 兜底，避免 macOS TUN 下 system 解析器空列表报错）
     'rule-set:loyal-private': ['system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     # 3. 国内域名 → 国内加密 DNS 直连

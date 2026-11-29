@@ -1,5 +1,6 @@
-# 安全直连模板：不使用代理节点（例如离开校园网、不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
-# 高风控服务（AI、Google 全系、必应）在 DNS 与连接两层直接 REJECT，防止真实 IP 与账号 Cookie 泄露；其余流量全部直连。
+# 安全直连模板：不使用代理节点（例如离开校园网、热点关闭或不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
+# 高风控项（AI 本体、Claude Persona 等海外 KYC、Google 全系、Copilot 接口）在 DNS 与连接两层直接 REJECT，防止真实 IP 与账号 Cookie 泄露；
+# 普通必应搜索（cn.bing.com）以及 Cloudflare Turnstile / Apple ID / Stripe 等通用基础设施正常放行直连，不影响日常使用。
 # 注意：不要切到 Clash Verge 首页的「直连（Direct）」模式——Mihomo 的 Direct 模式会跳过所有规则，拦不住任何请求。
 
 mode: rule
@@ -20,11 +21,11 @@ proxy-groups:
     proxies: [DIRECT, REJECT]
 
 rule-providers:
-  ai-inline:
+  ai-core:
     type: inline
     behavior: classical
     payload:
-      # Net.Coffee「Claude Code 域名分流规则大全」
+      # Claude / Anthropic
       - DOMAIN-SUFFIX,anthropic.com
       - DOMAIN-SUFFIX,claude.ai
       - DOMAIN-SUFFIX,claude.com
@@ -36,28 +37,16 @@ rule-providers:
       - DOMAIN,anthropic.com.cdn.cloudflare.net
       - DOMAIN,anthropic.auth0.com
       - DOMAIN,anthropic-com.ghost.io
-      - DOMAIN-SUFFIX,sentry.io
-      - DOMAIN-SUFFIX,statsigapi.net
-      - DOMAIN,browser-intake-us5-datadoghq.com
-      - DOMAIN-KEYWORD,datadog
-      - DOMAIN-KEYWORD,sift
-      - DOMAIN-SUFFIX,intercom.io
-      - DOMAIN-SUFFIX,intercomcdn.com
-      - DOMAIN,cdn.usefathom.com
-      # 功能开关
-      - DOMAIN,api.statsig.com
-      - DOMAIN-SUFFIX,featuregates.org
-      # AI 登录和验证码（多家 AI 共用）
-      - DOMAIN,challenges.cloudflare.com
-      - DOMAIN-SUFFIX,hcaptcha.com
-      - DOMAIN-SUFFIX,arkoselabs.com
-      - DOMAIN-SUFFIX,funcaptcha.com
-      - DOMAIN,appleid.apple.com
-      - DOMAIN,idmsa.apple.com
-      - DOMAIN,appleid.cdn-apple.com
-      - DOMAIN-SUFFIX,stripe.com
-      - DOMAIN-SUFFIX,stripe.network
-      # 上游 AI 列表没收的
+      # AI 身份与资格核验（KYC：Persona / SheerID / Onfido / Veriff / Jumio）
+      - DOMAIN-SUFFIX,withpersona.com
+      - DOMAIN-SUFFIX,personacdn.com
+      - DOMAIN-SUFFIX,persona-cdn.com
+      - DOMAIN-SUFFIX,sheerid.com
+      - DOMAIN-SUFFIX,onfido.com
+      - DOMAIN-SUFFIX,veriff.com
+      - DOMAIN-SUFFIX,veriff.me
+      - DOMAIN-SUFFIX,jumio.com
+      # 上游 AI 列表没收的 AI 服务与必应 Copilot 接口（普通 bing.com 不拦，保留国内版必应搜索可用）
       - DOMAIN-SUFFIX,character.ai
       - DOMAIN-SUFFIX,characterai.io
       - DOMAIN-SUFFIX,suno.com
@@ -108,9 +97,9 @@ rule-providers:
 rules:
   # HTTP/3（QUIC）一律拒绝，强制改用普通 HTTPS，保证域名识别准确。
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
-  # 高风控项一律 REJECT：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / 必应。
+  # 高风控项一律 REJECT：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC。
   - GEOSITE,google,REJECT
-  - RULE-SET,ai-inline,REJECT
+  - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
   - RULE-SET,ai-exclude,DIRECT
   - RULE-SET,ai-list,REJECT
@@ -118,8 +107,7 @@ rules:
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
-  - DOMAIN-SUFFIX,bing.com,REJECT
-  # 局域网、广告拦截与其余全部直连
+  # 局域网、广告拦截与其余全部直连（含普通 cn.bing.com 搜索、Cloudflare 验证码、Apple ID 等）
   - RULE-SET,loyal-private,DIRECT
   - RULE-SET,loyal-reject,广告拦截
   - RULE-SET,loyal-lancidr,DIRECT,no-resolve
@@ -178,11 +166,10 @@ dns:
     'rule-set:ai-exclude': ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
     'geosite:google': 'rcode://refused'
-    'rule-set:ai-inline': 'rcode://refused'
+    'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
     'rule-set:ai-list': 'rcode://refused'
     'geosite:category-ai-!cn': 'rcode://refused'
-    '+.bing.com': 'rcode://refused'
     'rule-set:loyal-private': ['system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
 
 sniffer:

@@ -4,6 +4,7 @@
   前提：已安装 Clash Verge Rev，并在「订阅」页导入了至少一个订阅。
   用法（在脚本所在文件夹打开管理员 PowerShell）：
     powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1            交互式配置：启动时逐项选择
+    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -UpdateNodes  Clash Verge 更新订阅后，原地刷新「组合配置」里的内联节点（不需要管理员）
     powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -DryRun    只生成并检查配置、预览各层节点，不改任何东西（不需要管理员）
     powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -Verify    配好之后跑一遍验证清单（不需要管理员）
   本文件必须保存为带 BOM 的 UTF-8，否则 Windows PowerShell 5.1 会把中文读乱。
@@ -21,6 +22,7 @@
 [CmdletBinding()]
 param(
     [switch]$Verify,
+    [switch]$UpdateNodes,
     [switch]$DryRun,
     [string]$Subscriptions,
     [string]$AiKeywords,
@@ -128,6 +130,67 @@ function Get-NodeNames([string]$file) {
     return $names | Where-Object { $_ -cnotmatch $InfoFilter }
 }
 
+# 提取订阅文件里 proxies: 下的原始节点块并缩进到 payload: 下（使用 type: inline 彻底绕开 CVR 2.5.10+ 服务沙盒 SAFE_PATHS 限制）
+function Get-ProxiesPayload([string]$file) {
+    $path = Join-Path $VergeDir "profiles\$file"
+    if (-not $file -or -not (Test-Path -LiteralPath $path)) { return '' }
+    $lines = [System.IO.File]::ReadAllLines($path, [System.Text.Encoding]::UTF8)
+    $start = -1; for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^proxies:\s*(#.*)?$') { $start = $i; break } }
+    if ($start -lt 0) { return '' }
+    $out = New-Object System.Collections.Generic.List[string]
+    for ($i = $start + 1; $i -lt $lines.Count -and $lines[$i] -notmatch '^[^\s#-]'; $i++) {
+        $l = $lines[$i]
+        if ([string]::IsNullOrWhiteSpace($l) -or $l -match '^\s*#') { continue }
+        $out.Add('      ' + $l)
+    }
+    return ($out -join "`n")
+}
+
+# 原地刷新已有「组合配置」中的内联订阅节点（不需要管理员，也不用重答问题）
+function Invoke-UpdateNodes {
+    $existing = Get-Subscriptions | Where-Object { $_.Type -eq 'local' -and $_.File -and (Test-Path "$VergeDir\profiles\$($_.File)") -and ((Read-Text "$VergeDir\profiles\$($_.File)").StartsWith($ProfileMarker)) } | Select-Object -First 1
+    if (-not $existing) { throw '还没有生成过「组合配置」：请先完整运行一次脚本。' }
+    $profPath = Join-Path $VergeDir "profiles\$($existing.File)"
+    $outLines = New-Object System.Collections.Generic.List[string]
+    $curSrc = ''
+    $inPayload = $false
+    $count = 0
+    foreach ($raw in [System.IO.File]::ReadAllLines($profPath, [System.Text.Encoding]::UTF8)) {
+        $l = $raw.TrimEnd("`r")
+        if ($inPayload) {
+            if ($l.StartsWith('      ')) { continue }
+            $inPayload = $false
+        }
+        if ($l -match '^    # setup-clash-ai source-file:\s*(\S+)$') {
+            $curSrc = $Matches[1]
+            $outLines.Add($l)
+        } elseif ($curSrc -and $l -eq '    payload:') {
+            $pl = Get-ProxiesPayload $curSrc
+            if (-not $pl) { throw "订阅文件 $curSrc 不存在或没有节点，请先在 Clash Verge 订阅页更新订阅。" }
+            $outLines.Add('    payload:')
+            $outLines.Add($pl)
+            $curSrc = ''
+            $inPayload = $true
+            $count++
+        } else {
+            if (-not $l.StartsWith('    ')) { $curSrc = '' }
+            $outLines.Add($l)
+        }
+    }
+    if ($count -eq 0) { throw '当前「组合配置」还是旧版 type: file 格式，请完整重新运行一次脚本升级到内联格式。' }
+    $updated = ($outLines -join "`n") + "`n"
+    $mihomo = @("$env:ProgramFiles\Clash Verge\verge-mihomo.exe", "$env:LOCALAPPDATA\Programs\Clash Verge\verge-mihomo.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $checkFile = Join-Path $env:TEMP 'Combined-Profile.update-check.yaml'
+    Write-Text $checkFile $updated
+    if ($mihomo) {
+        $out = & $mihomo -t -d $VergeDir -f $checkFile 2>&1 | Out-String
+        if ($out -notmatch 'test is successful') { Remove-Item $checkFile -ErrorAction SilentlyContinue; throw "刷新节点后内核检查未通过，未改动原文件：`n$out" }
+    }
+    Remove-Item $checkFile -ErrorAction SilentlyContinue
+    Write-Text $profPath $updated
+    Say "已从 $count 个订阅文件同步最新节点到「组合配置」（$($existing.File)）。在 Clash Verge「订阅」页点一下重新激活即可生效。" 'Green'
+}
+
 # 双出口的设置记在全局扩展覆写配置的一行注释里；旧版本只写了 interface-name，那就是 all
 function Get-DualExitState {
     $merge = Join-Path $VergeDir 'profiles\Merge.yaml'
@@ -196,12 +259,12 @@ function Invoke-Verify {
         if ($isSafeDirect) {
             if (-not (Trace 'https://claude.ai/cdn-cgi/trace')) { Mark '通过' '安全直连已拦截 AI（claude.ai）' '连接已拒绝，未用真实 IP 发出' }
             else { Mark '失败' '安全直连未拦住 AI' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式' }
+            if (-not (curl.exe -sI -m 8 https://withpersona.com/)) { Mark '通过' '安全直连已拦截 KYC（withpersona.com）' '连接已拒绝，未用真实 IP 发出' }
+            else { Mark '失败' '安全直连未拦住 KYC' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式' }
             if (-not (curl.exe -sI -m 8 https://www.google.com/generate_204)) { Mark '通过' '安全直连已拦截 Google' '连接已拒绝，未用真实 IP 发出' }
             else { Mark '失败' '安全直连未拦住 Google' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式' }
-            if (-not (curl.exe -sI -m 8 https://www.bing.com/)) { Mark '通过' '安全直连已拦截必应' '连接已拒绝，未用真实 IP 发出' }
-            else { Mark '失败' '安全直连未拦住必应' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式' }
             $d = curl.exe -s -m 12 https://myip.ipip.net
-            if ($d) { Mark '通过' '其余网站正常直连' ($d.Trim()) } else { Mark '失败' '其余网站正常直连' '没有响应' }
+            if ($d) { Mark '通过' '其余网站与国内必应正常直连' ($d.Trim()) } else { Mark '失败' '其余网站正常直连' '没有响应' }
         } else {
             $watchAll = $de -and $de.Mode -eq 'all' -and $defIf
             $before = if ($watchAll) { (Get-NetAdapterStatistics -Name $defIf).SentBytes } else { 0 }
@@ -250,16 +313,19 @@ function Invoke-Verify {
     else { Mark '失败' 'DNS 只监听本机' (($u | ForEach-Object LocalAddress) -join ', ') }
     if (Test-Path (Join-Path $VergeDir 'config.yaml')) {
         $cfgText = Read-Text (Join-Path $VergeDir 'config.yaml')
+        if ($cfgText -match '(?m)^  stack:\s*(\S+)' -and $Matches[1] -notin 'system', 'gvisor', 'mixed') {
+            Mark '失败' 'TUN 协议栈合法' "当前是 $($Matches[1])（非法值，会导致 TUN 启动失败），请改为 mixed 或 gvisor"
+        }
         if ($cfgText -match 'tcp://any:53') {
             Mark '通过' 'TUN DNS 劫持含 TCP 53' 'any:53 + tcp://any:53'
         } else {
             Mark '提醒' 'TUN DNS 劫持缺 TCP 53' 'config.yaml 缺少 tcp://any:53，重新运行脚本可补上'
         }
-        if ($de) {
+        if ($de -and $de.Mode -eq 'all') {
             if ($cfgText -match '(?m)^  auto-detect-interface:\s*false\b') {
-                Mark '通过' '双出口已关闭自动探测出口' 'auto-detect-interface = false（使用显式网卡绑定）'
+                Mark '通过' '双出口 all 已关闭自动探测出口' 'auto-detect-interface = false'
             } else {
-                Mark '失败' '双出口已关闭自动探测出口' 'config.yaml 里 auto-detect-interface 不是 false；多网卡下易选错出口导致直连卡死，请到 TUN 设置关闭「自动选择流量出口接口」'
+                Mark '失败' '双出口 all 已关闭自动探测出口' 'all 模式下 auto-detect-interface 需要为 false，请到 TUN 设置关闭「自动选择流量出口接口」'
             }
         }
     }
@@ -267,6 +333,119 @@ function Invoke-Verify {
     Check-ChromiumBrowser 'Edge' "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Local State" 'edge'
     Say ''
     Say "通过 $script:ok 项，失败 $script:bad 项。失效保护需要手动测：AI 组临时选「拒绝」，claude.ai 应该打不开。" $(if ($script:bad) { 'Red' } else { 'Green' })
+}
+
+# ───────────── 共享配置片段（组合配置与安全直连同源复用，避免多处重复与漏改） ─────────────
+$SharedRulesAndDns = @{
+    AiCore = @'
+  ai-core:
+    type: inline
+    behavior: classical
+    payload:
+      # Claude / Anthropic
+      - DOMAIN-SUFFIX,anthropic.com
+      - DOMAIN-SUFFIX,claude.ai
+      - DOMAIN-SUFFIX,claude.com
+      - DOMAIN-SUFFIX,clau.de
+      - DOMAIN-SUFFIX,claudemcpclient.com
+      - DOMAIN-SUFFIX,claudemcpcontent.com
+      - DOMAIN-SUFFIX,claudeusercontent.com
+      - DOMAIN,servd-anthropic-website.b-cdn.net
+      - DOMAIN,anthropic.com.cdn.cloudflare.net
+      - DOMAIN,anthropic.auth0.com
+      - DOMAIN,anthropic-com.ghost.io
+      # AI 身份与资格核验（KYC：Claude / OpenAI 用的 Persona、Gemini 等用的 SheerID，以及常见海外证件核验）
+      - DOMAIN-SUFFIX,withpersona.com
+      - DOMAIN-SUFFIX,personacdn.com
+      - DOMAIN-SUFFIX,persona-cdn.com
+      - DOMAIN-SUFFIX,sheerid.com
+      - DOMAIN-SUFFIX,onfido.com
+      - DOMAIN-SUFFIX,veriff.com
+      - DOMAIN-SUFFIX,veriff.me
+      - DOMAIN-SUFFIX,jumio.com
+      # 上游 AI 列表没收的 AI 服务与必应 Copilot 接口
+      - DOMAIN-SUFFIX,character.ai
+      - DOMAIN-SUFFIX,characterai.io
+      - DOMAIN-SUFFIX,suno.com
+      - DOMAIN-SUFFIX,suno.ai
+      - DOMAIN,sydney.bing.com
+      - DOMAIN,edgeservices.bing.com
+      # 你自己要加进 AI 层的域名写在这里
+'@
+    AiExclude = @'
+  ai-exclude:
+    type: inline
+    behavior: domain
+    payload:
+      # 上游 AI 列表里收得太宽的：LivePerson（很多网站的客服插件）、Envato（素材站全站）
+      - '+.liveperson.net'
+      - '+.lpsnmedia.net'
+      - '+.envato.com'
+      - '+.envato-static.com'
+      - '+.envatousercontent.com'
+      - '+.themeforest.net'
+'@
+    FakeIpFilter = @'
+  fake-ip-filter:
+    # 只放必须拿到真实地址的域名；某个程序在 TUN 下出问题时，再把它的域名加到这里。
+    - '*.lan'
+    - '*.local'
+    - '*.localdomain'
+    - '*.home.arpa'
+    - '*.localhost'
+    - '*.test'
+    - '*.example'
+    - '*.invalid'
+    - '+.pool.ntp.org'
+    - 'time.*.com'
+    - 'time.*.gov'
+    - 'time.*.edu.cn'
+    - 'time.apple.com'
+    - 'time.*.apple.com'
+    - 'time1.*.com'
+    - 'time2.*.com'
+    - 'time3.*.com'
+    - 'time4.*.com'
+    - 'time5.*.com'
+    - 'time6.*.com'
+    - 'time7.*.com'
+    - 'ntp.*.com'
+    - 'ntp1.*.com'
+    - 'ntp2.*.com'
+    - 'ntp3.*.com'
+    - 'ntp4.*.com'
+    - 'ntp5.*.com'
+    - 'ntp6.*.com'
+    - 'ntp7.*.com'
+    - '*.time.edu.cn'
+    - '*.ntp.org.cn'
+    - 'time1.cloud.tencent.com'
+    - '*.msftconnecttest.com'
+    - '*.msftncsi.com'
+    - 'captive.apple.com'
+    - 'stun.*.*'
+    - 'stun.*.*.*'
+    - 'localhost.ptlogin2.qq.com'
+'@
+    Sniffer = @'
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, '8080-8880']
+    TLS:
+      ports: [443, 8443, 9443]
+  skip-domain:
+    - +.apple.co
+    - Mijia Cloud
+    - dlg.io.mi.com
+    - +.oray.com
+    - +.sunlogin.net
+    - +.push.apple.com
+'@
 }
 
 # ───────────── 组合配置模板 ─────────────
@@ -309,36 +488,13 @@ proxy-groups:
     proxies: [其他, AI]
     use: {{USE}}
 {{SPLIT_GROUP}}
-
 rule-providers:
-  ai-inline:
+{{SHARED_AI_CORE}}
+  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保同出口 IP）；安全直连下放行直连不误伤日常网页。
+  ai-auth:
     type: inline
     behavior: classical
     payload:
-      # Net.Coffee「Claude Code 域名分流规则大全」
-      - DOMAIN-SUFFIX,anthropic.com
-      - DOMAIN-SUFFIX,claude.ai
-      - DOMAIN-SUFFIX,claude.com
-      - DOMAIN-SUFFIX,clau.de
-      - DOMAIN-SUFFIX,claudemcpclient.com
-      - DOMAIN-SUFFIX,claudemcpcontent.com
-      - DOMAIN-SUFFIX,claudeusercontent.com
-      - DOMAIN,servd-anthropic-website.b-cdn.net
-      - DOMAIN,anthropic.com.cdn.cloudflare.net
-      - DOMAIN,anthropic.auth0.com
-      - DOMAIN,anthropic-com.ghost.io
-      - DOMAIN-SUFFIX,sentry.io
-      - DOMAIN-SUFFIX,statsigapi.net
-      - DOMAIN,browser-intake-us5-datadoghq.com
-      - DOMAIN-KEYWORD,datadog
-      - DOMAIN-KEYWORD,sift
-      - DOMAIN-SUFFIX,intercom.io
-      - DOMAIN-SUFFIX,intercomcdn.com
-      - DOMAIN,cdn.usefathom.com
-      # 功能开关
-      - DOMAIN,api.statsig.com
-      - DOMAIN-SUFFIX,featuregates.org
-      # AI 登录和验证码（多家 AI 共用，和 AI 页面同一个出口，验证才不会因 IP 不一致失败）。Google 的登录和验证码跟着 Google 走「其他」。
       - DOMAIN,challenges.cloudflare.com
       - DOMAIN-SUFFIX,hcaptcha.com
       - DOMAIN-SUFFIX,arkoselabs.com
@@ -348,25 +504,18 @@ rule-providers:
       - DOMAIN,appleid.cdn-apple.com
       - DOMAIN-SUFFIX,stripe.com
       - DOMAIN-SUFFIX,stripe.network
-      # 上游 AI 列表没收的
-      - DOMAIN-SUFFIX,character.ai
-      - DOMAIN-SUFFIX,characterai.io
-      - DOMAIN-SUFFIX,suno.com
-      - DOMAIN-SUFFIX,suno.ai
-      - DOMAIN,sydney.bing.com
-      - DOMAIN,edgeservices.bing.com
-      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层）
-  ai-exclude:
-    type: inline
-    behavior: domain
-    payload:
-      # 上游 AI 列表里收得太宽的：LivePerson（很多网站的客服插件）、Envato（素材站全站）
-      - '+.liveperson.net'
-      - '+.lpsnmedia.net'
-      - '+.envato.com'
-      - '+.envato-static.com'
-      - '+.envatousercontent.com'
-      - '+.themeforest.net'
+      - DOMAIN-SUFFIX,stripecdn.com
+      - DOMAIN-SUFFIX,sentry.io
+      - DOMAIN-SUFFIX,statsigapi.net
+      - DOMAIN,api.statsig.com
+      - DOMAIN-SUFFIX,featuregates.org
+      - DOMAIN,browser-intake-us5-datadoghq.com
+      - DOMAIN-KEYWORD,datadog
+      - DOMAIN-KEYWORD,sift
+      - DOMAIN-SUFFIX,intercom.io
+      - DOMAIN-SUFFIX,intercomcdn.com
+      - DOMAIN,cdn.usefathom.com
+{{SHARED_AI_EXCLUDE}}
   ai-list:
     type: http
     behavior: domain
@@ -433,26 +582,19 @@ rule-providers:
     proxy: 其他
 
 rules:
-  # HTTP/3（QUIC）一律拒绝，强制改用普通 HTTPS：出口更一致，域名识别更准。
-  # 注意：TUN 对 UDP 的 REJECT 不会回 ICMP 拒绝包，浏览器也要顺手关掉 QUIC，否则每次连接会等超时才回退。
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
-  # Google 整个走「其他」，包括 Gemini、AI Studio 和 Google 登录：Google 按账号判断地区，同一个账号的请求要从同一个出口出去；
-  # 上游还把 Google 一部分国内能连的域名放进了直连，会带着账号 Cookie 暴露真实 IP。所以「其他」层要选一个能正常用 Google 的节点。
   - GEOSITE,google,其他
-  # AI 层：自己写的 Claude 清单最先匹配，不依赖上游。
-  - RULE-SET,ai-inline,AI
+  - RULE-SET,ai-core,AI
+  - RULE-SET,ai-auth,AI
   - GEOSITE,anthropic,AI
-  # 上游 AI 列表里收得太宽的两家送去「其他」，其余进 AI 层。
   - RULE-SET,ai-exclude,其他
   - RULE-SET,ai-list,AI
-  # Anthropic 的 IP 段兜底：域名规则失效时的最后一道防线。
+  - GEOSITE,category-ai-!cn,AI
   - IP-CIDR,160.79.104.0/21,AI,no-resolve
   - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
   - IP-ASN,399358,AI,no-resolve
-  # 通用规则：Loyalsoldier。
   - RULE-SET,loyal-private,{{DIRECT_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
-  # 必应整个走「其他」：上游把它一部分国内能连的域名放进了直连，这些请求会带着账号 Cookie 从你的真实 IP 出去。
   - DOMAIN-SUFFIX,bing.com,其他
   - RULE-SET,loyal-proxy,其他
   - RULE-SET,loyal-direct,{{DIRECT_TARGET}}
@@ -467,86 +609,23 @@ dns:
   ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-  fake-ip-filter:
-    # 只放必须拿到真实地址的域名；某个程序在 TUN 下出问题时，再把它的域名加到这里。
-    # 局域网和保留域名
-    - '*.lan'
-    - '*.local'
-    - '*.localdomain'
-    - '*.home.arpa'
-    - '*.localhost'
-    - '*.test'
-    - '*.example'
-    - '*.invalid'
-    # 对时：对时程序会缓存地址，拿到假 IP 容易对时失败
-    - '+.pool.ntp.org'
-    - 'time.*.com'
-    - 'time.*.gov'
-    - 'time.*.edu.cn'
-    - 'time.apple.com'
-    - 'time.*.apple.com'
-    - 'time1.*.com'
-    - 'time2.*.com'
-    - 'time3.*.com'
-    - 'time4.*.com'
-    - 'time5.*.com'
-    - 'time6.*.com'
-    - 'time7.*.com'
-    - 'ntp.*.com'
-    - 'ntp1.*.com'
-    - 'ntp2.*.com'
-    - 'ntp3.*.com'
-    - 'ntp4.*.com'
-    - 'ntp5.*.com'
-    - 'ntp6.*.com'
-    - 'ntp7.*.com'
-    - '*.time.edu.cn'
-    - '*.ntp.org.cn'
-    - 'time1.cloud.tencent.com'
-    # Windows / macOS 联网检测：拿到假 IP 会让系统误判「无 Internet」或反复弹认证页
-    - '*.msftconnecttest.com'
-    - '*.msftncsi.com'
-    - 'captive.apple.com'
-    # STUN：网页通话、P2P 穿透要用真实地址
-    - 'stun.*.*'
-    - 'stun.*.*.*'
-    # QQ 快捷登录：必须解析到 127.0.0.1
-    - 'localhost.ptlogin2.qq.com'
+{{SHARED_FAKE_IP_FILTER}}
   default-nameserver: [223.5.5.5, 119.29.29.29]
-  # 固定例外：代理节点自身的地址，直连国内加密 DNS（阿里 + 腾讯）；split 模式下经 Clash 出口解析，避免默认出口断线影响节点。
   proxy-server-nameserver: {{PROXY_DNS}}
   direct-nameserver: {{DIRECT_DNS}}
   direct-nameserver-follow-policy: true
-  # 其余所有域名：经 DNS 层节点查境外 DoH。
   nameserver: ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
   nameserver-policy:
     'rule-set:ai-exclude': ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
-    # 1. AI 清单 + 你自己加的域名 → AI 层节点
-    'rule-set:ai-inline': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'rule-set:ai-core': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'rule-set:ai-auth': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
-    # 2. 局域网、私有域名
+    'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:loyal-private': [{{PRIVATE_DNS}}]
-    # 3. 国内域名 → 国内加密 DNS 直连
     'rule-set:loyal-direct': {{DIRECT_DNS}}
 
-sniffer:
-  enable: true
-  force-dns-mapping: true
-  parse-pure-ip: true
-  override-destination: true
-  sniff:
-    HTTP:
-      ports: [80, '8080-8880']
-    TLS:
-      ports: [443, 8443, 9443]
-  skip-domain:
-    - +.apple.co
-    - Mijia Cloud
-    - dlg.io.mi.com
-    - +.oray.com
-    - +.sunlogin.net
-    - +.push.apple.com
+{{SHARED_SNIFFER}}
 '@
 
 $RuleSets = @(
@@ -556,10 +635,10 @@ foreach ($n in 'private', 'reject', 'proxy', 'direct', 'lancidr', 'cncidr', 'tel
     $RuleSets += @{ File = "loyal-$n.yaml"; Raw = "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/$n.txt"; Cdn = "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/$n.txt" }
 }
 
-# ───────────── 安全直连模板（不挂代理时用，封死 AI / Google / 必应，其余全部直连） ─────────────
+# ───────────── 安全直连模板（不挂代理时用，封死 AI / KYC / Google / Copilot，放行国内必应与日常基础设施） ─────────────
 $SafeTemplate = @'
-# 安全直连（由 Setup-ClashAI.ps1 生成）：不使用代理节点（例如离开校园网、不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
-# 高风控服务（AI、Google 全系、必应）在 DNS 与连接两层直接 REJECT，防止真实 IP 与账号 Cookie 泄露；其余流量全部直连。
+# 安全直连（由 Setup-ClashAI.ps1 生成）：不使用代理节点（例如离开校园网、热点关闭或不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
+# 高风控服务（AI 本体、海外 KYC、Google 全系、Copilot 接口）在 DNS 与连接两层直接 REJECT；普通必应搜索与验证码/Apple ID 正常直连。
 # 注意：不要切到 Clash Verge 首页的「直连（Direct）」模式——Mihomo 的 Direct 模式会跳过所有规则，拦不住任何请求。
 
 mode: rule
@@ -570,71 +649,16 @@ profile:
   store-fake-ip: true
 
 {{SAFE_PROXIES}}proxy-groups:
-{{SAFE_GROUP}}  # 广告开关：PASS = 关闭（继续往下匹配），REJECT = 开启。
-  - name: 广告拦截
+{{SAFE_GROUP}}  - name: 广告拦截
     type: select
     proxies: {{AD_PROXIES}}
-  # 万一误切到「全局」模式时的兜底，日常请保持在「规则」模式。
   - name: GLOBAL
     type: select
     proxies: [{{SAFE_TARGET}}, REJECT]
 
 rule-providers:
-  ai-inline:
-    type: inline
-    behavior: classical
-    payload:
-      # Net.Coffee「Claude Code 域名分流规则大全」
-      - DOMAIN-SUFFIX,anthropic.com
-      - DOMAIN-SUFFIX,claude.ai
-      - DOMAIN-SUFFIX,claude.com
-      - DOMAIN-SUFFIX,clau.de
-      - DOMAIN-SUFFIX,claudemcpclient.com
-      - DOMAIN-SUFFIX,claudemcpcontent.com
-      - DOMAIN-SUFFIX,claudeusercontent.com
-      - DOMAIN,servd-anthropic-website.b-cdn.net
-      - DOMAIN,anthropic.com.cdn.cloudflare.net
-      - DOMAIN,anthropic.auth0.com
-      - DOMAIN,anthropic-com.ghost.io
-      - DOMAIN-SUFFIX,sentry.io
-      - DOMAIN-SUFFIX,statsigapi.net
-      - DOMAIN,browser-intake-us5-datadoghq.com
-      - DOMAIN-KEYWORD,datadog
-      - DOMAIN-KEYWORD,sift
-      - DOMAIN-SUFFIX,intercom.io
-      - DOMAIN-SUFFIX,intercomcdn.com
-      - DOMAIN,cdn.usefathom.com
-      # 功能开关
-      - DOMAIN,api.statsig.com
-      - DOMAIN-SUFFIX,featuregates.org
-      # AI 登录和验证码（多家 AI 共用）
-      - DOMAIN,challenges.cloudflare.com
-      - DOMAIN-SUFFIX,hcaptcha.com
-      - DOMAIN-SUFFIX,arkoselabs.com
-      - DOMAIN-SUFFIX,funcaptcha.com
-      - DOMAIN,appleid.apple.com
-      - DOMAIN,idmsa.apple.com
-      - DOMAIN,appleid.cdn-apple.com
-      - DOMAIN-SUFFIX,stripe.com
-      - DOMAIN-SUFFIX,stripe.network
-      # 上游 AI 列表没收的
-      - DOMAIN-SUFFIX,character.ai
-      - DOMAIN-SUFFIX,characterai.io
-      - DOMAIN-SUFFIX,suno.com
-      - DOMAIN-SUFFIX,suno.ai
-      - DOMAIN,sydney.bing.com
-      - DOMAIN,edgeservices.bing.com
-      # 你自己要拦住的 AI 域名写在这里
-  ai-exclude:
-    type: inline
-    behavior: domain
-    payload:
-      - '+.liveperson.net'
-      - '+.lpsnmedia.net'
-      - '+.envato.com'
-      - '+.envato-static.com'
-      - '+.envatousercontent.com'
-      - '+.themeforest.net'
+{{SHARED_AI_CORE}}
+{{SHARED_AI_EXCLUDE}}
   ai-list:
     type: http
     behavior: domain
@@ -666,9 +690,8 @@ rule-providers:
 
 rules:
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
-  # 高风控项一律 REJECT：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / 必应。
   - GEOSITE,google,REJECT
-  - RULE-SET,ai-inline,REJECT
+  - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
   - RULE-SET,ai-exclude,{{SAFE_TARGET}}
   - RULE-SET,ai-list,REJECT
@@ -676,8 +699,6 @@ rules:
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
-  - DOMAIN-SUFFIX,bing.com,REJECT
-  # 局域网、广告拦截与其余全部直连
   - RULE-SET,loyal-private,{{SAFE_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
   - RULE-SET,loyal-lancidr,{{SAFE_TARGET}},no-resolve
@@ -689,45 +710,7 @@ dns:
   ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-  fake-ip-filter:
-    - '*.lan'
-    - '*.local'
-    - '*.localdomain'
-    - '*.home.arpa'
-    - '*.localhost'
-    - '*.test'
-    - '*.example'
-    - '*.invalid'
-    - '+.pool.ntp.org'
-    - 'time.*.com'
-    - 'time.*.gov'
-    - 'time.*.edu.cn'
-    - 'time.apple.com'
-    - 'time.*.apple.com'
-    - 'time1.*.com'
-    - 'time2.*.com'
-    - 'time3.*.com'
-    - 'time4.*.com'
-    - 'time5.*.com'
-    - 'time6.*.com'
-    - 'time7.*.com'
-    - 'ntp.*.com'
-    - 'ntp1.*.com'
-    - 'ntp2.*.com'
-    - 'ntp3.*.com'
-    - 'ntp4.*.com'
-    - 'ntp5.*.com'
-    - 'ntp6.*.com'
-    - 'ntp7.*.com'
-    - '*.time.edu.cn'
-    - '*.ntp.org.cn'
-    - 'time1.cloud.tencent.com'
-    - '*.msftconnecttest.com'
-    - '*.msftncsi.com'
-    - 'captive.apple.com'
-    - 'stun.*.*'
-    - 'stun.*.*.*'
-    - 'localhost.ptlogin2.qq.com'
+{{SHARED_FAKE_IP_FILTER}}
   default-nameserver: [223.5.5.5, 119.29.29.29]
   direct-nameserver: {{SAFE_DNS}}
   direct-nameserver-follow-policy: true
@@ -735,30 +718,13 @@ dns:
   nameserver-policy:
     'rule-set:ai-exclude': {{SAFE_DNS}}
     'geosite:google': 'rcode://refused'
-    'rule-set:ai-inline': 'rcode://refused'
+    'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
     'rule-set:ai-list': 'rcode://refused'
     'geosite:category-ai-!cn': 'rcode://refused'
-    '+.bing.com': 'rcode://refused'
     'rule-set:loyal-private': [{{SAFE_PRIVATE_DNS}}]
 
-sniffer:
-  enable: true
-  force-dns-mapping: true
-  parse-pure-ip: true
-  override-destination: true
-  sniff:
-    HTTP:
-      ports: [80, '8080-8880']
-    TLS:
-      ports: [443, 8443, 9443]
-  skip-domain:
-    - +.apple.co
-    - Mijia Cloud
-    - dlg.io.mi.com
-    - +.oray.com
-    - +.sunlogin.net
-    - +.push.apple.com
+{{SHARED_SNIFFER}}
 '@
 
 # ───────────── 主流程 ─────────────
@@ -767,6 +733,7 @@ try {
         throw "找不到 Clash Verge 的配置目录 $VergeDir。请先安装 Clash Verge Rev 并至少打开一次；用别的管理员账户运行也会这样。"
     }
     if ($Verify) { Invoke-Verify; Pause-End; return }
+    if ($UpdateNodes) { Invoke-UpdateNodes; Pause-End; return }
     if (-not $DryRun -and -not $SkipSystem -and -not (Test-Admin)) { throw '请用管理员 PowerShell 运行（改时区、对时、网卡设置需要管理员）；只想预览就加 -DryRun。' }
 
     Say '=== Clash Verge 分流配置：安全连接 AI、合理分流、安全连接代理 ===' 'Cyan'
@@ -848,8 +815,8 @@ try {
     if (-not $DualExit) {
         Say ''
         Say '双出口：电脑同时连着两个网络（比如网线和手机热点）时，可以让流量分开走。只有一个网络就选 no。'
-        Say '  all    开 TUN 时一切经 Clash 从「Clash 出口」出去，关 TUN 时一切走「默认出口」'
-        Say '  split  直连流量走「默认出口」，代理流量（所有节点）走「Clash 出口」；关 TUN 时一切走「默认出口」'
+        Say '  split  直连流量走「默认出口」，代理流量（所有节点）走「Clash 出口」，默认出口断网自动切备用（校园网+手机热点省流量首选）'
+        Say '  all    开 TUN 时一切经 Clash 从「Clash 出口」出去，关 TUN 时一切走「默认出口」（严格隔离内网首选）'
         $DualExit = Ask-Choice '用哪种？no / all / split' @('no', 'all', 'split', 'yes') 'no'
         if ($DualExit -eq 'yes') { $DualExit = 'all' }
     }
@@ -897,38 +864,51 @@ try {
         if ((Ask-Choice '确认开始？y / n' @('yes', 'no') 'y') -ne 'yes') { Say '已取消，什么都没改。'; Pause-End; return }
     }
 
-    # 生成组合配置
+    # 生成组合配置（使用 type: inline 内联订阅节点，兼容 CVR 2.5.10+ 服务沙盒且 0ms 离线加载）
     $prov = ''
-    # split：节点连接显式绑在 Clash 出口上，直连通过「直连」fallback 组优先走默认出口、断线自动切 Clash 出口（不依赖 auto-detect-interface）
     $bind = if ($DualExit -eq 'split') { "      interface-name: $(YQ $ClashAdapter)`n" } else { '' }
     foreach ($s in $chosen) {
-        $prov += "  $(YQ $s.Key):`n    type: file`n    path: $(YQ "./profiles/$($s.File)")`n    interval: 3600`n    exclude-filter: $(YQ $InfoFilter)`n    exclude-type: 'direct'`n    override:`n      additional-prefix: $(YQ "[$($s.Key)] ")`n$bind"
+        $payload = Get-ProxiesPayload $s.File
+        if (-not $payload) { throw "订阅「$($s.Name)」（$($s.File)）里没有读到任何节点：请先在 Clash Verge 订阅页更新一次该订阅。" }
+        $prov += "  $(YQ $s.Key):`n    type: inline`n    # setup-clash-ai source-file: $($s.File)`n    exclude-filter: $(YQ $InfoFilter)`n    exclude-type: 'direct'`n    override:`n      additional-prefix: $(YQ "[$($s.Key)] ")`n${bind}    payload:`n$payload`n"
     }
     $use = '[' + (($chosen | ForEach-Object { YQ $_.Key }) -join ', ') + ']'
-    $privateDns = if ($DualExit -ne 'no') { YQ $LanDns } else { "'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'" }
     $adProxies = if ($AdBlock -eq 'on') { '[REJECT, PASS]' } else { '[PASS, REJECT]' }
     if ($DualExit -eq 'split') {
-        $splitProxies = "# 双出口 split：显式双网卡直连出口，供「直连」fallback 组使用（不依赖 auto-detect-interface）。`nproxies:`n  - name: 直连-默认`n    type: direct`n    interface-name: $(YQ $DefaultAdapter)`n  - name: 直连-备用`n    type: direct`n    interface-name: $(YQ $ClashAdapter)`n`n"
-        $splitGroup = "  # 直连层：默认走「默认出口」，默认出口断线后自动 fallback 到「Clash 出口」，恢复后自动切回。`n  - name: 直连`n    type: fallback`n    proxies: [直连-默认, 直连-备用]`n    url: http://connectivitycheck.platform.hicloud.com/generate_204`n    interval: 15`n"
+        $splitProxies = "# 双出口 split：显式双网卡直连出口，供「直连」fallback 组使用。`nproxies:`n  - name: 直连-默认`n    type: direct`n    interface-name: $(YQ $DefaultAdapter)`n  - name: 直连-备用`n    type: direct`n    interface-name: $(YQ $ClashAdapter)`n`n"
+        # lazy: false + 纯 IP 探测地址：防止拔掉网线或校园网熄灯断外网时，因默认懒加载或域名解析依赖 #直连 自身而形成死锁
+        $splitGroup = "  # 直连层：优先走默认出口，拔线或断外网后 15 秒内自动切到备用网卡，恢复后自动切回。`n  - name: 直连`n    type: fallback`n    lazy: false`n    proxies: [直连-默认, 直连-备用]`n    url: 'https://223.5.5.5/resolve?name=qq.com&type=A'`n    expected-status: 200`n    interval: 15`n"
         $directTarget = '直连'
         $proxyDns = "['https://223.5.5.5/dns-query#直连-备用', 'https://1.12.12.12/dns-query#直连-备用']"
         $directDns = "['https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连']"
+        $privateDns = "$(YQ "$LanDns#直连"), 'https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连'"
+    } elseif ($DualExit -eq 'all') {
+        $splitProxies = ''
+        $splitGroup = ''
+        $directTarget = 'DIRECT'
+        $proxyDns = "['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
+        $directDns = "['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
+        $privateDns = "$(YQ $LanDns), 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     } else {
         $splitProxies = ''
         $splitGroup = ''
         $directTarget = 'DIRECT'
         $proxyDns = "['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
         $directDns = "['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
+        $privateDns = "'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     }
-    $profileText = $Template.Replace('{{SPLIT_PROXIES}}', $splitProxies).Replace('{{PROVIDERS}}', $prov).Replace('{{USE}}', $use).Replace('{{AI_FILTER}}', (YQ ($aiParts -join '|'))).Replace('{{AI_EXCLUDE}}', (YQ $BlockAI)).Replace('{{AD_PROXIES}}', $adProxies).Replace('{{SPLIT_GROUP}}', $splitGroup).Replace('{{DIRECT_TARGET}}', $directTarget).Replace('{{PROXY_DNS}}', $proxyDns).Replace('{{DIRECT_DNS}}', $directDns).Replace('{{PRIVATE_DNS}}', $privateDns) + "`n"
+    function Expand-Shared([string]$t) {
+        return $t.Replace('{{SHARED_AI_CORE}}', $SharedRulesAndDns.AiCore.TrimEnd()).Replace('{{SHARED_AI_EXCLUDE}}', $SharedRulesAndDns.AiExclude.TrimEnd()).Replace('{{SHARED_FAKE_IP_FILTER}}', $SharedRulesAndDns.FakeIpFilter.TrimEnd()).Replace('{{SHARED_SNIFFER}}', $SharedRulesAndDns.Sniffer.TrimEnd())
+    }
+    $profileText = (Expand-Shared $Template).Replace('{{SPLIT_PROXIES}}', $splitProxies).Replace('{{PROVIDERS}}', $prov).Replace('{{USE}}', $use).Replace('{{AI_FILTER}}', (YQ ($aiParts -join '|'))).Replace('{{AI_EXCLUDE}}', (YQ $BlockAI)).Replace('{{AD_PROXIES}}', $adProxies).Replace('{{SPLIT_GROUP}}', $splitGroup).Replace('{{DIRECT_TARGET}}', $directTarget).Replace('{{PROXY_DNS}}', $proxyDns).Replace('{{DIRECT_DNS}}', $directDns).Replace('{{PRIVATE_DNS}}', $privateDns) + "`n"
 
-    # 生成「安全直连」配置（不挂代理时一键切换，封死 AI / Google / 必应防真实 IP 泄露，其余全部直连）
+    # 生成「安全直连」配置（封死 AI / KYC / Google / Copilot，放行普通必应搜索与验证码/Apple ID，其余全部直连）
     if ($DualExit -ne 'no') {
         $safeProxies = "# 双出口下显式绑定两块网卡的直连出口：无论插着默认出口还是只连着 Clash 出口（例如离开校园网只用普通 Wi-Fi），「直连」组都会自动选能通的那块。`nproxies:`n  - name: 直连-默认`n    type: direct`n    interface-name: $(YQ $DefaultAdapter)`n  - name: 直连-备用`n    type: direct`n    interface-name: $(YQ $ClashAdapter)`n`n"
-        $safeGroup = "  # 直连层：优先走默认出口，断线（如拔掉网线离开校园网）后 15 秒内自动切到另一块网卡，恢复后自动切回。`n  - name: 直连`n    type: fallback`n    proxies: [直连-默认, 直连-备用]`n    url: http://connectivitycheck.platform.hicloud.com/generate_204`n    interval: 15`n"
+        $safeGroup = "  - name: 直连`n    type: fallback`n    lazy: false`n    proxies: [直连-默认, 直连-备用]`n    url: 'https://223.5.5.5/resolve?name=qq.com&type=A'`n    expected-status: 200`n    interval: 15`n"
         $safeTarget = '直连'
         $safeDns = "['https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连']"
-        $safePrivateDns = "$(YQ $LanDns), 'https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连'"
+        $safePrivateDns = "$(YQ "$LanDns#直连"), 'https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连'"
     } else {
         $safeProxies = ''
         $safeGroup = ''
@@ -936,7 +916,7 @@ try {
         $safeDns = "['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
         $safePrivateDns = "'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     }
-    $safeProfileText = $SafeTemplate.Replace('{{SAFE_PROXIES}}', $safeProxies).Replace('{{SAFE_GROUP}}', $safeGroup).Replace('{{AD_PROXIES}}', $adProxies).Replace('{{SAFE_TARGET}}', $safeTarget).Replace('{{SAFE_DNS}}', $safeDns).Replace('{{SAFE_PRIVATE_DNS}}', $safePrivateDns) + "`n"
+    $safeProfileText = (Expand-Shared $SafeTemplate).Replace('{{SAFE_PROXIES}}', $safeProxies).Replace('{{SAFE_GROUP}}', $safeGroup).Replace('{{AD_PROXIES}}', $adProxies).Replace('{{SAFE_TARGET}}', $safeTarget).Replace('{{SAFE_DNS}}', $safeDns).Replace('{{SAFE_PRIVATE_DNS}}', $safePrivateDns) + "`n"
 
     # 用内核检查生成的两份配置
     $mihomo = @("$env:ProgramFiles\Clash Verge\verge-mihomo.exe", "$env:LOCALAPPDATA\Programs\Clash Verge\verge-mihomo.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -1051,10 +1031,12 @@ try {
         $l.InsertRange($t + 1, [string[]]$items)
     }
     Set-TopKey $cfg 'ipv6' 'false'
+    if (($cfg -join "`n") -match '(?m)^  stack:\s*(\S+)' -and $Matches[1] -notin 'system', 'gvisor', 'mixed') { Set-TunKey $cfg 'stack' 'gvisor' }
     Set-TunKey $cfg 'auto-route' 'true'
     Set-TunKey $cfg 'strict-route' 'true'
     Set-TunList $cfg 'dns-hijack' @('any:53', 'tcp://any:53')
-    Set-TunKey $cfg 'auto-detect-interface' $(if ($DualExit -ne 'no') { 'false' } else { 'true' })
+    # split 模式下直连组与代理节点均已显式绑定各自的 interface-name，开启 auto-detect-interface 不会干扰双出口，且避免拔网线或切回原生订阅时被死网口锁死
+    Set-TunKey $cfg 'auto-detect-interface' $(if ($DualExit -eq 'all') { 'false' } else { 'true' })
     Write-Text $cfgPath (($cfg -join "`n") + "`n")
 
     # verge.yaml：关 DNS 覆写、关系统代理
@@ -1072,7 +1054,6 @@ try {
     $merge = "# 由 Setup-ClashAI.ps1 生成（原文件已备份）`nprofile:`n  store-selected: true`n  store-fake-ip: true`n"
     if ($DualExit -ne 'no') { $merge += "# 双出口的设置（-Verify 读这一行，别改）`n# setup-clash-ai dual-exit: mode=$DualExit; clash=$ClashAdapter; default=$DefaultAdapter`n" }
     if ($DualExit -eq 'all') { $merge += "# 双出口 all：Clash 的所有出站都从这块网卡出去`ninterface-name: $ClashAdapter`n" }
-    elseif ($DualExit -eq 'split') { $merge += "# 双出口 split：显式默认出口（配合关闭 auto-detect-interface，避免多网卡探测错乱；代理节点与「直连」fallback 组会按需覆盖）`ninterface-name: $DefaultAdapter`n" }
     Write-Text "$VergeDir\profiles\Merge.yaml" $merge
     $gs = "$VergeDir\profiles\Script.js"
     if ((Test-Path $gs) -and ((Read-Text $gs) -notmatch '^\s*//[^\n]*\n\s*function main\(config, profileName\) \{\s*return config;\s*\}\s*$')) {
@@ -1110,7 +1091,7 @@ try {
     } else {
         do { $safeUid = 'L' + (-join (1..11 | ForEach-Object { $chars | Get-Random })) } while ($safeUid -eq $uid)
         $safeFile = "$safeUid.yaml"
-        $safeItem = @("- uid: $safeUid", '  type: local', "  name: $SafeDirectName", "  file: $safeFile", '  desc: 纯直连且封死 AI / Google / 必应（保持规则模式与 TUN 开启）', "  updated: $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())")
+        $safeItem = @("- uid: $safeUid", '  type: local', "  name: $SafeDirectName", "  file: $safeFile", '  desc: 纯直连且封死 AI / KYC / Google（保持规则模式与 TUN 开启）', "  updated: $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())")
         $itemsAt = $plines.IndexOf('items:')
         if ($itemsAt -lt 0) { $plines.Add('items:'); $itemsAt = $plines.Count - 1 }
         $insertAt = $plines.Count
@@ -1144,7 +1125,8 @@ try {
     Say '  2. 马上到「代理」页，在 AI 组里选一个节点（AI 组默认是「拒绝」，不选的话 AI 服务都连不上）。'
     Say '     「其他」组也要选好：Google（包括 Gemini）都走它，选一个在支持 Gemini 的地区、能正常打开 Google 的节点。'
     Say '  3. 回首页打开「虚拟网卡模式」（TUN；第一次会要求安装服务）。'
-    Say '     不使用校园网 / 不想挂代理时，在「订阅」页点一下「安全直连」（保持「规则」模式与 TUN 开启，勿切首页的「直连」模式），即可全部直连并封死 AI / Google / 必应防泄露。'
+    Say '     不使用代理时，在托盘或「订阅」页点一下「安全直连」（保持「规则」模式与 TUN 开启，勿切首页的「直连」模式），即可直连上网并封死 AI / KYC / Google 防泄露。'
+    Say '     日后在 Clash Verge 更新了机场订阅时，运行  powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -UpdateNodes  即可同步新节点。'
     Say "  然后运行  powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -Verify  检查。"
     Say "  浏览器也要关掉 HTTP/3（chrome://flags/#enable-quic → Disabled）和安全 DNS，不然会出现切任何节点都卡或绕过分流。" 'Yellow'
     Say "  恢复原样：退出 Clash Verge，把 $backup 里的文件拷回 $VergeDir（网卡原来的跃点数和 IPv6 设置记在同目录的两个 json 里；恢复 IPv6 用 Enable-NetAdapterBinding -Name '网卡名' -ComponentID ms_tcpip6）。"

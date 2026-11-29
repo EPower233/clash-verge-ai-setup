@@ -30,6 +30,8 @@
 
 **怎么算配好**：再运行一次脚本，Windows 加 `-Verify`，macOS / Linux 加 `--verify`，结果里没有「失败」就算配好。要用浏览器访问 AI 的，再按[浏览器防泄露](#浏览器防泄露)设置一下。
 
+日后在 Clash Verge「订阅」页更新了机场订阅，运行脚本加 `-UpdateNodes`（Windows）或 `--update-nodes`（macOS / Linux，不需要管理员或 `sudo`）即可把最新节点同步进「组合配置」。
+
 只想先看看会生成什么、不改任何东西：Windows 加 `-DryRun`，macOS / Linux 加 `--dry-run`。
 
 ---
@@ -56,17 +58,18 @@ flowchart LR
 
 | 策略组 | 管什么 |
 | --- | --- |
-| AI | Google 以外的 AI 服务，以及它们的登录、验证码、遥测。第一项是「拒绝」，后面只列支持 AI 的地区的节点；选中的节点不见了就断开，不会悄悄换出口 |
+| AI | Google 以外的 AI 服务、海外身份核验（KYC），以及它们的登录、验证码、支付与遥测。第一项是「拒绝」，后面只列支持 AI 的地区的节点；选中的节点不见了就断开，不会悄悄换出口 |
 | 其他 | 其余需要代理的网站，包括整个 Google（Gemini 也在内），所以要选一个能正常用 Google 的节点 |
 | DNS | Clash 自己查境外域名时用哪个节点。默认跟「其他」走，也可以单独选 |
 | GLOBAL | 首页切到「全局」时用。默认跟「其他」走，选 AI 就一切走 AI 节点 |
 | 广告拦截 | 开关：PASS = 关（默认），REJECT = 开 |
 
-- **规则**：先拒绝 HTTP/3（浏览器会改用普通 HTTPS），再把 Google 整个交给「其他」层，然后把 AI 清单交给 AI 层（自带的 Claude 清单、MetaCubeX 的 AI 列表、Anthropic 的 IP 段）。其余按 Loyalsoldier 的规则：国内和局域网直连，境外走「其他」，必应也整个走「其他」。
+- **规则**：先拒绝 HTTP/3（浏览器会改用普通 HTTPS），再把 Google 整个交给「其他」层，然后把 AI 规则交给 AI 层——细分为 `ai-core`（Claude / Character.AI / Suno / 必应 Copilot 接口，以及 Persona、SheerID、Onfido、Veriff、Jumio 等海外 KYC 身份核验，防认证跳出口）和 `ai-auth`（Turnstile / hCaptcha / Arkose 验证码、Apple ID、Stripe 与前端遥测），配合 MetaCubeX 的 AI 列表、内置 `GEOSITE,category-ai-!cn` 离线兜底和 Anthropic IP 段。其余按 Loyalsoldier 的规则：国内和局域网直连，境外走「其他」，挂代理时必应也整个走「其他」。
+- **为什么用 `type: inline` 内联订阅节点**：Clash Verge Rev 2.5.10+ 在服务模式下会把运行配置拷进独立沙盒目录（如 Linux `/var/lib/clash-verge-service/users/<uid>/runtime`、Windows `C:\ProgramData\clash-verge-service`）并开启 Mihomo `SAFE_PATHS` 校验，但不会把本地 `./profiles/*.yaml` 一并拷入沙盒，导致传统 `type: file` 引用订阅文件在启动内核时因路径不存在或越界而失败（界面自带语法检查因为跑在用户目录，还会误报通过）。脚本改为提取订阅里的 `proxies:` 节点以 `type: inline` 内联进「组合配置」，仍完整保留前缀、倍率信息过滤与双出口网卡绑定，0ms 离线加载且彻底免疫服务沙盒限制。
 - **为什么 Google 整个走「其他」**：Gemini、AI Studio、Google 登录都算在内。Google 按账号判断地区，同一个账号的请求要从同一个出口出去。上游还把 Google 和必应一部分国内能连的域名放进了直连，这些请求带着账号 Cookie，会让对方看到你的真实 IP，把账号当成在国内。
 - **DNS**：用 fake-ip。走代理的域名由节点在远端解析，所以 AI 域名的解析也是从 AI 节点发出的。Clash 自己要查的部分：国内域名直连阿里 / 腾讯的加密 DNS，其余经 DNS 层节点查 Cloudflare / Google。DNS 只监听本机。
 - **时区**：设成和 AI 节点所在地一致，并开启自动对时。
-- **「安全直连」配置（不挂代理时防泄露）**：脚本会同时生成一份本地「安全直连」配置。离开校园网或不想消耗代理流量时，**不要切到 Clash Verge 首页的「直连（Direct）」模式**（Mihomo 的 Direct 模式会跳过所有规则，导致浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / 必应）；保持首页为「规则」模式并开着 TUN，到「订阅」页点一下「安全直连」，即可让普通流量全部直连（配过双出口时也会自动在两块网卡间 fallback），同时在 DNS 与连接两层把 AI、Google 全系和必应直接 `REJECT`。要用代理时再点回「组合配置」。
+- **「安全直连」配置（不挂代理时防泄露）**：脚本会同时生成一份本地「安全直连」配置。离开校园网、热点关闭或不想消耗代理流量时，**不要切到 Clash Verge 首页的「直连（Direct）」模式**（Mihomo 的 Direct 模式会跳过所有规则，导致浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI）；保持首页为「规则」模式并开着 TUN，到「订阅」页点一下「安全直连」，即可在 DNS 与连接两层把 AI 本体、海外 KYC（Persona / SheerID 等）、Google 全系和必应 Copilot 接口直接 `REJECT`，同时**放行国内必应搜索（`cn.bing.com`）以及日常网站的验证码 / Apple ID / Stripe**（配过双出口时也会自动在两块网卡间无感切换）。要用代理时再点回「组合配置」。
 
 ## 脚本选项
 
@@ -79,6 +82,7 @@ flowchart LR
 | 双出口 | no | `-DualExit no\|all\|split` / `--dual-exit`，见[双出口](#双出口可选) |
 
 其他参数：
+- `-UpdateNodes` / `--update-nodes`：在 Clash Verge 更新机场订阅后，原地刷新「组合配置」里的内联节点（不需要管理员 / `sudo`，也不用重答问题）。
 - `-Yes` / `--yes`：执行前不再确认。
 - `-SkipSystem` / `--skip-system`：只改 Clash，不动时区和网卡。
 - `-ClashDir` / `--clash-dir`：配置目录不在默认位置时用。
@@ -86,29 +90,31 @@ flowchart LR
 - `--restart-clash`（仅 macOS）：由脚本退出 Clash Verge，改完再打开，不用自己去菜单栏退出。
 
 **会改什么**：
-- Clash Verge 的 `config.yaml`：关 IPv6，TUN 开启自动路由、严格路由，DNS 劫持补齐 `any:53` 与 `tcp://any:53`（macOS 同时将 TUN 栈设为 `mixed`）。
+- Clash Verge 的 `config.yaml`：关 IPv6，TUN 开启自动路由、严格路由，DNS 劫持补齐 `any:53` 与 `tcp://any:53`（macOS 与 Linux 同时将 TUN 栈设为 `mixed`，Linux 固定设备名 `Mihomo`，Windows 自动修复非法 `stack` 值）。
 - `verge.yaml`：关 DNS 覆写、关系统代理。
-- 全局扩展覆写配置：重写。
+- 全局扩展覆写配置（`Merge.yaml`）：重写（仅在 `all` 双出口下写全局 `interface-name`；`split` 模式不在全局覆写里锁死网卡）。
 - 「组合配置」与「安全直连」：新建或更新，并将「组合配置」设为当前配置。
-- 系统：时区和自动对时，并**关闭物理网卡的 IPv6**（单出口与双出口都会关：Clash 配了 `ipv6: false` 时 TUN 不接管 `::/0`，物理网卡留着 IPv6 会导致流量绕过 Clash，一边撞墙超时卡顿、一边暴露真实地区）；选了双出口时，还会改网卡的跃点数（或网络服务顺序）。
+- 系统：时区和自动对时，并**关闭物理网卡的 IPv6**（单出口与双出口都会关：Clash 配了 `ipv6: false` 时 TUN 不接管 `::/0`，物理网卡留着 IPv6 会导致流量绕过 Clash，一边撞墙超时卡顿、一边暴露真实地区）；Linux 还会设置宽松反向路径校验 `rp_filter=2` 并在 `firewalld` 中放行 TUN 网卡；选了双出口时，再调整网卡跃点数（或网络服务顺序）。
 
 改之前会全部备份到 Clash Verge 配置目录下的 `setup-backup-时间` 文件夹，把里面的文件拷回去就能恢复。脚本不会禁用网卡，不碰订阅链接，也不替你选 AI 节点。
 
-**Windows**：PowerShell 5.1 只认带 BOM 的 UTF-8 脚本，复制粘贴会让中文变成乱码。实在要粘贴，记事本另存为时编码选「带有 BOM 的 UTF-8」。恢复 IPv6 用 `Enable-NetAdapterBinding -Name '网卡名' -ComponentID ms_tcpip6`。
+**Windows**：PowerShell 5.1 只认带 BOM 的 UTF-8 脚本，复制粘贴会让中文变成乱码。实在要粘贴，记事本另存为时编码选「带有 BOM 的 UTF-8」。恢复 IPv6 用 `Enable-NetAdapterBinding -Name '网卡名' -ComponentID ms_tcpip6`。已在 Windows 11 + Clash Verge Rev（含单出口与有线/Wi-Fi 双出口 `split` 模式）真机实测。
 
 **macOS**：
 - 配置目录是 `~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev`。
 - 时区用 systemsetup 设置，并关掉「根据位置自动设置时区」，不然系统会按所在地把时区改回去；对时服务器改成 ntp.aliyun.com，并开启自动对时；用 networksetup 关掉物理网卡对应网络服务的 IPv6（恢复用 `sudo networksetup -setv6automatic '网络服务名'`）。和现在一样的设置不会去改，都一样时不要管理员密码。
 - TUN 栈设为 `mixed`（TCP 走系统栈、UDP 走 gVisor），比纯 `gvisor` 更少出现 macOS 下的高延迟、休眠后断流或 UDP 自环；单出口下私有域名 DNS 在 `system` 后追加了国内加密 DNS 兜底，避开 macOS TUN 接管系统 DNS 后 `system` 解析器空列表报错。
 - 双出口：macOS 没有跃点数，改的是「网络服务顺序」（默认出口排第一，Clash 出口排最后）。
-- 服务模式下内核在另一个目录里运行，实测组合配置里订阅文件的相对路径照样能读到。
 - `--verify` 会额外检查：各组选的节点、系统 DNS（`dscacheutil`）有没有被 Clash 接管、IPv6 默认路由与 IPv6 DNS 残留、TUN 栈与 `tcp://any:53`、Chrome / Edge 的 QUIC 和 DoH 开关、以及「根据位置自动设置时区」有没有关。
-- macOS 版在 macOS 27 + Clash Verge Rev 2.5.8（服务模式）上实测过；双出口和需要管理员的系统设置还没在真机上跑过。
+- macOS 版在 macOS 27 + Clash Verge Rev（服务模式）上实测过；双出口仍建议配完后跑一次 `--verify` 确认。
 
 **Linux**：
 - 配置目录是 `~/.local/share/io.github.clash-verge-rev.clash-verge-rev`。
-- 时区用 timedatectl 设置；对时写入 `/etc/systemd/timesyncd.conf.d/50-clash-ai.conf`，删掉它就恢复；自动关物理网卡 IPv6 和双出口依赖 NetworkManager（恢复 IPv6 用 `nmcli connection modify '连接名' ipv6.method auto`）。
-- Linux 版只在 WSL 里测过，NetworkManager 部分和 TUN 开着时的验证还没在真机上跑过。
+- 时区用 `timedatectl` 设置；对时写入 `/etc/systemd/timesyncd.conf.d/50-clash-ai.conf`（删掉重启 `systemd-timesyncd` 即恢复）。
+- 自动写入 `/etc/sysctl.d/99-clash-ai-rpfilter.conf` 将 `rp_filter` 设为 `2`（宽松模式）：Fedora / RHEL 等发行版默认 `rp_filter=1`（严格反向路径校验），会把 TUN fake-ip 回包和双出口副网卡流量当作伪造源地址静默丢弃（删掉该文件运行 `sudo sysctl --system` 即恢复）。
+- 若检测到 `firewalld` 正在运行，自动将 `Mihomo` / `Meta` 虚拟网卡加入 `trusted` 区域（不调用 `--reload`，不会打断现有 SSH / 容器连接）。
+- 自动关物理网卡 IPv6 和双出口跃点数调整依赖 NetworkManager（恢复 IPv6 用 `nmcli connection modify '连接名' ipv6.method auto`）。
+- 已在 **Fedora 45 真机（Clash Verge Rev 2.5.12 服务模式 + 校园网有线/手机热点双出口 `split` + 熄灯断外网自动切备用）** 与 WSL 上实测验证。
 
 ## 双出口（可选）
 
@@ -122,15 +128,15 @@ flowchart LR
 | 开 TUN 时 | 一切经 Clash 从 Clash 出口出去 | 直连走默认出口；代理（所有节点）走 Clash 出口 |
 | 关 TUN 时 | 一切走默认出口 | 一切走默认出口 |
 | Clash 出口断了 | 全部断网，不会退回默认出口 | 只有直连的国内网站能用，代理和 AI 都断 |
-| 局限 | 国内网站和局域网也走 Clash 出口，用热点时会耗流量；开着 TUN 时，访问不到默认出口那边的局域网设备 | 默认出口那边的网络能看到你访问了哪些国内网站，以及你在用阿里 / 腾讯的 DoH（看不到代理流量）；默认出口断了，直连会改走 Clash 出口 |
+| 局限 | 国内网站和局域网也走 Clash 出口，用热点时会耗流量；开着 TUN 时，访问不到默认出口那边的局域网设备 | 默认出口那边的网络能看到你访问了哪些国内网站，以及你在用阿里 / 腾讯的 DoH（看不到代理流量）；默认出口拔线或熄灯断外网时，直连会在 15 秒内自动改走 Clash 出口，恢复后自动切回 |
 
 两种模式下，脚本都会：
-- 关掉 TUN 的 `auto-detect-interface`，改为**显式绑定物理网卡**（避免 Windows / macOS / Linux 在多物理网卡或 Hyper-V / VMware / Docker / VPN 虚拟网卡共存时自动探测错乱导致直连卡死）：
-  - `all` 模式：全局 `interface-name` 绑死在 Clash 出口；
-  - `split` 模式：全局 `interface-name` 绑在默认出口兜底，节点来源 `override.interface-name` 绑在 Clash 出口，并新增「直连」`fallback` 策略组（`直连-默认` → `直连-备用`，每 15 秒探测，默认出口断线自动切 Clash 出口、恢复后自动切回），同时代理节点域名解析固定走 `直连-备用`；
-- 把默认出口的跃点数设成 1、Clash 出口设成 500（macOS 上是把默认出口排在网络服务顺序的第一位，Clash 出口排最后）；
+- 按模式精确绑定出口网卡：
+  - `all` 模式：关掉 TUN 的 `auto-detect-interface`，并在全局 `Merge.yaml` 里把 `interface-name` 绑死在 Clash 出口；
+  - `split` 模式：保持 `auto-detect-interface: true` 且**不在全局 `Merge.yaml` 里写 `interface-name`**（避免拔掉网线或切回原生机场订阅时被死网卡锁死），而是在配置内显式绑定——所有代理节点 `override.interface-name` 绑在 Clash 出口，直连走 `直连` `fallback` 策略组（`直连-默认` → `直连-备用`，开启 `lazy: false` 并用纯 IP 地址 `'https://223.5.5.5/resolve?name=qq.com&type=A'` 每 15 秒主动探测，彻底避开默认懒加载与 `#直连` 域名解析循环死锁），同时代理节点域名解析固定走 `#直连-备用`；
+- 把默认出口的跃点数调低、Clash 出口调高（Windows 设为 1 / 500，Linux NetworkManager 将 Clash 出口设为 600，macOS 把默认出口排在网络服务顺序第一位、Clash 出口排最后）；
 - 关闭物理网卡的 IPv6，避免无论 TUN 开关都有 IPv6 流量绕过 Clash 或走错出口；
-- 局域网域名用直连那一侧的 DNS 解析。
+- 局域网域名优先用直连那一侧网卡的局域网 DNS 解析，并带国内加密 DoH 兜底。
 
 Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络；不想这样，就把其他 Wi-Fi 改成手动连接。
 
@@ -171,8 +177,8 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
    ```
 
 2. **Clash Verge 设置**：
-   - TUN 设置里打开 Auto Route 和 Strict Route，DNS 劫持保留 `any:53` 并补上 `tcp://any:53`（macOS 上建议把 TUN Stack 设为 `mixed`）；用双出口（`all` 或 `split`）时，关掉 Auto Detect Interface。
-   - Clash 设置里关掉 IPv6 和 DNS 覆写，并在操作系统里关掉活动物理网卡的 IPv6（Windows：`Disable-NetAdapterBinding -Name '网卡名' -ComponentID ms_tcpip6`；macOS：`sudo networksetup -setv6off 'Wi-Fi'`）。
+   - TUN 设置里打开 Auto Route 和 Strict Route，DNS 劫持保留 `any:53` 并补上 `tcp://any:53`（macOS / Linux 上建议把 TUN Stack 设为 `mixed`）；仅在双出口 `all` 模式下关掉 Auto Detect Interface（`split` 模式保持开启）。
+   - Clash 设置里关掉 IPv6 和 DNS 覆写，并在操作系统里关掉活动物理网卡的 IPv6（Windows：`Disable-NetAdapterBinding -Name '网卡名' -ComponentID ms_tcpip6`；macOS：`sudo networksetup -setv6off 'Wi-Fi'`；Linux Fedora 另需 `sudo sysctl -w net.ipv4.conf.all.rp_filter=2` 并在 `firewalld` 的 `trusted` 区域放行 `Mihomo`）。
    - 首页关掉系统代理。
    - 全局扩展覆写配置（`profiles\Merge.yaml`）改成：
 
@@ -183,16 +189,16 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
      ```
 
 3. **组合配置**：把 [`Combined-Profile.template.yaml`](Combined-Profile.template.yaml) 另存为 `Combined-Profile.yaml`，然后：
-   - 把两个 `path:` 换成你的订阅文件名（订阅页右键订阅 → 打开文件，就能看到文件名）；
+   - 打开你的订阅文件（订阅页右键订阅 → 打开文件），把 `proxies:` 下面的节点列表复制粘贴到模板 `proxy-providers` 对应项的 `payload:` 下（缩进 6 个空格）；
    - 订阅数量不一样时，增删「订阅B」那一段，以及所有 `use` 里的名字；
    - 机场注明了哪些节点能用 AI 的，把 AI 层的 `filter` 改窄。
 
    改好后在订阅页 → New → Local 导入它，并点一下启用。需要不挂代理的安全直连模式时，再把 [`Safe-Direct.template.yaml`](Safe-Direct.template.yaml) 另存为 `Safe-Direct.yaml` 一并导入备用。
 4. **选节点、开 TUN**：和快速开始第 3 步一样。
 5. **双出口**（可选）：
-   - all 模式：在全局扩展覆写配置里加一行 `interface-name: Clash 出口的网卡名`。
-   - split 模式：在全局扩展覆写配置里加一行 `interface-name: 默认出口的网卡名`（配合关闭 Auto Detect Interface）；在组合配置里加 `直连-默认` / `直连-备用` 两个 `type: direct` 节点和「直连」`fallback` 组（把规则里的 `DIRECT` 改成 `直连`，国内 DoH 加 `#直连`、`proxy-server-nameserver` 加 `#直连-备用`），并在每个节点来源的 `override` 下面各加一行 `interface-name: Clash 出口的网卡名`。
-   - 两种模式都要把 DNS 规则表里的 `'rule-set:loyal-private'` 改成直连那一侧网卡的 DNS，并设好跃点数、关掉 Clash 出口的 IPv6：
+   - all 模式：关掉 TUN 的 Auto Detect Interface，并在全局扩展覆写配置里加一行 `interface-name: Clash 出口的网卡名`。
+   - split 模式：保持 Auto Detect Interface 开启，**不要**在全局扩展覆写配置里写 `interface-name`；在组合配置里加 `直连-默认` / `直连-备用` 两个 `type: direct` 节点和「直连」`fallback` 组（加 `lazy: false` 与纯 IP 探测 `url: 'https://223.5.5.5/resolve?name=qq.com&type=A'` + `expected-status: 200`，把规则里的 `DIRECT` 改成 `直连`，国内 DoH 加 `#直连`、`proxy-server-nameserver` 加 `#直连-备用`），并在每个节点来源的 `override` 下面各加一行 `interface-name: Clash 出口的网卡名`。
+   - 两种模式都要把 DNS 规则表里的 `'rule-set:loyal-private'` 改成直连那一侧网卡的局域网 DNS（`split` 模式写成 `'局域网DNS#直连'` 并保留国内 DoH 兜底），并设好跃点数、关掉物理网卡的 IPv6：
 
      ```powershell
      Set-NetIPInterface -InterfaceAlias '默认出口网卡名' -AutomaticMetric Disabled -InterfaceMetric 1
@@ -204,7 +210,8 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
 
 | 情况 | 怎么办 |
 | --- | --- |
-| TUN 关着时，AI 也会直连 | 用 AI 时一直开着 TUN |
+| TUN 关着时，AI 也会直连 | 用 AI 时一直开着 TUN；不想挂代理时切到「安全直连」配置并保持 TUN 开着 |
+| 机场更新了节点列表，「组合配置」里还是旧节点 | 先在 Clash Verge「订阅」页更新订阅，再运行脚本加 `-UpdateNodes`（Windows）或 `--update-nodes`（macOS / Linux）同步 |
 | 机场给节点改了名，选中的 AI 节点没了 | AI 层会退回「拒绝」，重新选一个；新名字不符合 `filter` 的话，顺手改 filter |
 | 换了 AI 节点 | 出口 IP 一变就是风控点，尽量别换；真要换，把时区也换成同一地区 |
 | 某个程序在 TUN 下连不上，或者登录、通话异常 | 它可能必须拿到真实 IP，把它的域名加进 `fake-ip-filter` |
