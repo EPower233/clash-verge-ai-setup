@@ -65,6 +65,14 @@ rule-providers:
       - '+.envato-static.com'
       - '+.envatousercontent.com'
       - '+.themeforest.net'
+      # 模型权重与插件仓库（动辄数 GB 且不锁账号地区）：「安全直连」下放行直连可用的源（如 Ollama），挂代理时走「其他」层省高倍流量
+      - '+.huggingface.co'
+      - '+.hf.co'
+      - '+.hf.space'
+      - '+.ollama.com'
+      - '+.comfy.org'
+      - '+.comfyci.org'
+      - '+.comfyregistry.org'
   ai-list:
     type: http
     behavior: domain
@@ -95,9 +103,7 @@ rule-providers:
     interval: 86400
 
 rules:
-  # HTTP/3（QUIC）一律拒绝，强制改用普通 HTTPS，保证域名识别准确。
-  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
-  # 高风控项一律 REJECT：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC。
+  # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
   - GEOSITE,google,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
@@ -107,10 +113,12 @@ rules:
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
-  # 局域网、广告拦截与其余全部直连（含普通 cn.bing.com 搜索、Cloudflare 验证码、Apple ID 等）
+  # 局域网、广告拦截与其余全部直连（含普通 cn.bing.com 搜索、Cloudflare 验证码、Apple ID 等；带内置 private 离线兜底）
   - RULE-SET,loyal-private,DIRECT
+  - GEOSITE,private,DIRECT
   - RULE-SET,loyal-reject,广告拦截
   - RULE-SET,loyal-lancidr,DIRECT,no-resolve
+  - GEOIP,private,DIRECT,no-resolve
   - MATCH,DIRECT
 
 dns:
@@ -155,6 +163,13 @@ dns:
     - '*.msftconnecttest.com'
     - '*.msftncsi.com'
     - 'captive.apple.com'
+    - 'nmcheck.gnome.org'
+    - 'networkcheck.kde.org'
+    - 'connectivity-check.ubuntu.com'
+    - 'fedoraproject.org'
+    - 'ping.archlinux.org'
+    - 'conncheck.opensuse.org'
+    - 'detectportal.firefox.com'
     - 'stun.*.*'
     - 'stun.*.*.*'
     - 'localhost.ptlogin2.qq.com'
@@ -171,6 +186,7 @@ dns:
     'rule-set:ai-list': 'rcode://refused'
     'geosite:category-ai-!cn': 'rcode://refused'
     'rule-set:loyal-private': ['system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
+    'geosite:private': ['system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
 
 sniffer:
   enable: true
@@ -182,6 +198,8 @@ sniffer:
       ports: [80, '8080-8880']
     TLS:
       ports: [443, 8443, 9443]
+    QUIC:
+      ports: [443, 8443]
   skip-domain:
     - +.apple.co
     - Mijia Cloud

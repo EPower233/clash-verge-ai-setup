@@ -64,7 +64,7 @@ flowchart LR
 | GLOBAL | 首页切到「全局」时用。默认跟「其他」走，选 AI 就一切走 AI 节点 |
 | 广告拦截 | 开关：PASS = 关（默认），REJECT = 开 |
 
-- **规则**：先拒绝 HTTP/3（浏览器会改用普通 HTTPS），再把 Google 整个交给「其他」层，然后把 AI 规则交给 AI 层——细分为 `ai-core`（Claude / Character.AI / Suno / 必应 Copilot 接口，以及 Persona、SheerID、Onfido、Veriff、Jumio 等海外 KYC 身份核验，防认证跳出口）和 `ai-auth`（Turnstile / hCaptcha / Arkose 验证码、Apple ID、Stripe 与前端遥测），配合 MetaCubeX 的 AI 列表、内置 `GEOSITE,category-ai-!cn` 离线兜底和 Anthropic IP 段。其余按 Loyalsoldier 的规则：国内和局域网直连，境外走「其他」，挂代理时必应也整个走「其他」。
+- **规则**：精准拒绝境外与高风控服务（Google / AI / KYC / 必应 / 代理列表）的 HTTP/3（QUIC），配合内核 `QUIC` SNI 嗅探（连走国内 IP 的 Google QUIC 也一并拦下强制回退普通 HTTPS），同时**放行国内直连应用与局域网的原生 QUIC**（不误伤腾讯会议、微信视频、B 站等）；把 Google 整个交给「其他」层，再把 AI 规则交给 AI 层——细分为 `ai-core`（Claude / Character.AI / Suno / 必应 Copilot 接口，以及 Persona、SheerID、Onfido、Veriff、Jumio 等海外 KYC 身份核验，防认证跳出口）和 `ai-auth`（Turnstile / hCaptcha / Arkose 验证码、Apple ID、Stripe 与前端遥测），配合 MetaCubeX 的 AI 列表、内置 `GEOSITE,category-ai-!cn` 离线兜底和 Anthropic IP 段；同时用 `ai-exclude` 把 HuggingFace、Ollama、ComfyUI 等动辄数 GB 且不锁账号地区的模型仓库改送到「其他」层（避免跑空高倍率 AI 节点流量，切「安全直连」时也不误杀 Ollama 等直连源）。其余按 Loyalsoldier 的规则：国内和局域网直连（带内置 `private` 离线兜底），境外走「其他」，挂代理时必应也整个走「其他」。
 - **为什么用 `type: inline` 内联订阅节点**：Clash Verge Rev 2.5.10+ 在服务模式下会把运行配置拷进独立沙盒目录（如 Linux `/var/lib/clash-verge-service/users/<uid>/runtime`、Windows `C:\ProgramData\clash-verge-service`）并开启 Mihomo `SAFE_PATHS` 校验，但不会把本地 `./profiles/*.yaml` 一并拷入沙盒，导致传统 `type: file` 引用订阅文件在启动内核时因路径不存在或越界而失败（界面自带语法检查因为跑在用户目录，还会误报通过）。脚本改为提取订阅里的 `proxies:` 节点以 `type: inline` 内联进「组合配置」，仍完整保留前缀、倍率信息过滤与双出口网卡绑定，0ms 离线加载且彻底免疫服务沙盒限制。
 - **为什么 Google 整个走「其他」**：Gemini、AI Studio、Google 登录都算在内。Google 按账号判断地区，同一个账号的请求要从同一个出口出去。上游还把 Google 和必应一部分国内能连的域名放进了直连，这些请求带着账号 Cookie，会让对方看到你的真实 IP，把账号当成在国内。
 - **DNS**：用 fake-ip。走代理的域名由节点在远端解析，所以 AI 域名的解析也是从 AI 节点发出的。Clash 自己要查的部分：国内域名直连阿里 / 腾讯的加密 DNS，其余经 DNS 层节点查 Cloudflare / Google。DNS 只监听本机。
@@ -90,7 +90,7 @@ flowchart LR
 - `--restart-clash`（仅 macOS）：由脚本退出 Clash Verge，改完再打开，不用自己去菜单栏退出。
 
 **会改什么**：
-- Clash Verge 的 `config.yaml`：关 IPv6，TUN 开启自动路由、严格路由，DNS 劫持补齐 `any:53` 与 `tcp://any:53`（macOS 与 Linux 同时将 TUN 栈设为 `mixed`，Linux 固定设备名 `Mihomo`，Windows 自动修复非法 `stack` 值）。
+- Clash Verge 的 `config.yaml`：切到 `rule`（规则）模式，关 IPv6，TUN 开启自动路由、严格路由，DNS 劫持补齐 `any:53` 与 `tcp://any:53`（macOS 与 Linux 同时将 TUN 栈设为 `mixed`，Linux 固定设备名 `Mihomo`，Windows 自动修复非法 `stack` 值）。
 - `verge.yaml`：关 DNS 覆写、关系统代理。
 - 全局扩展覆写配置（`Merge.yaml`）：重写（仅在 `all` 双出口下写全局 `interface-name`；`split` 模式不在全局覆写里锁死网卡）。
 - 「组合配置」与「安全直连」：新建或更新，并将「组合配置」设为当前配置。
@@ -105,7 +105,7 @@ flowchart LR
 - 时区用 systemsetup 设置，并关掉「根据位置自动设置时区」，不然系统会按所在地把时区改回去；对时服务器改成 ntp.aliyun.com，并开启自动对时；用 networksetup 关掉物理网卡对应网络服务的 IPv6（恢复用 `sudo networksetup -setv6automatic '网络服务名'`）。和现在一样的设置不会去改，都一样时不要管理员密码。
 - TUN 栈设为 `mixed`（TCP 走系统栈、UDP 走 gVisor），比纯 `gvisor` 更少出现 macOS 下的高延迟、休眠后断流或 UDP 自环；单出口下私有域名 DNS 在 `system` 后追加了国内加密 DNS 兜底，避开 macOS TUN 接管系统 DNS 后 `system` 解析器空列表报错。
 - 双出口：macOS 没有跃点数，改的是「网络服务顺序」（默认出口排第一，Clash 出口排最后）。
-- `--verify` 会额外检查：各组选的节点、系统 DNS（`dscacheutil`）有没有被 Clash 接管、IPv6 默认路由与 IPv6 DNS 残留、TUN 栈与 `tcp://any:53`、Chrome / Edge 的 QUIC 和 DoH 开关、以及「根据位置自动设置时区」有没有关。
+- `--verify` 会额外检查：当前启用的配置与运行模式、DNS 覆写与系统/环境变量代理残留、系统时钟误差、各组选的节点、系统 DNS（`dscacheutil`）有没有被 Clash 接管、IPv6 默认路由与 IPv6 DNS 残留、TUN 栈与 `tcp://any:53`、Chrome / Edge / Brave / Firefox / Zen Browser 的 QUIC、DoH 和 WebRTC 设置、以及「根据位置自动设置时区」有没有关（Windows / Linux 的 `-Verify` / `--verify` 同样会检查上述通用项与对应浏览器）。
 - macOS 版在 macOS 27 + Clash Verge Rev（服务模式）上实测过；双出口仍建议配完后跑一次 `--verify` 确认。
 
 **Linux**：
@@ -113,7 +113,7 @@ flowchart LR
 - 时区用 `timedatectl` 设置；对时写入 `/etc/systemd/timesyncd.conf.d/50-clash-ai.conf`（删掉重启 `systemd-timesyncd` 即恢复）。
 - 自动写入 `/etc/sysctl.d/99-clash-ai-rpfilter.conf` 将 `rp_filter` 设为 `2`（宽松模式）：Fedora / RHEL 等发行版默认 `rp_filter=1`（严格反向路径校验），会把 TUN fake-ip 回包和双出口副网卡流量当作伪造源地址静默丢弃（删掉该文件运行 `sudo sysctl --system` 即恢复）。
 - 若检测到 `firewalld` 正在运行，自动将 `Mihomo` / `Meta` 虚拟网卡加入 `trusted` 区域（不调用 `--reload`，不会打断现有 SSH / 容器连接）。
-- 自动关物理网卡 IPv6 和双出口跃点数调整依赖 NetworkManager（恢复 IPv6 用 `nmcli connection modify '连接名' ipv6.method auto`）。
+- 自动关闭所有已保存有线/无线连接档案的 IPv6，并安装 `/etc/NetworkManager/dispatcher.d/99-clash-ai-no-ipv6` 钩子：日后连上任何新 Wi-Fi、新热点或 USB 共享物理网卡时自动关掉其 IPv6，同时**完全不碰 `lo`（`::1`）与容器虚拟网桥**（删掉该钩子文件并执行 `nmcli connection modify '连接名' ipv6.method auto` + `sudo sysctl -w net.ipv6.conf.网卡名.disable_ipv6=0` 即恢复）。
 - 已在 **Fedora 45 真机（Clash Verge Rev 2.5.12 服务模式 + 校园网有线/手机热点双出口 `split` + 熄灯断外网自动切备用）** 与 WSL 上实测验证。
 
 ## 双出口（可选）
@@ -144,24 +144,49 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
 
 ## 浏览器防泄露
 
-浏览器有几条绕开 Clash 的路，用浏览器访问 AI 前要自己关掉：
+即使 Clash 和 TUN 配好了，浏览器自己仍有几条绕开代理或暴露真实地区的路径，用浏览器访问 AI / Google 前需要按下面设置好。
 
-| 要做的事 | 为什么 | Chrome / Edge | Firefox |
-| --- | --- | --- | --- |
-| 关掉安全 DNS（DoH） | 浏览器自己查 DNS 会绕过 Clash 的 DNS 分流，还可能用 ECH 把域名藏起来，Clash 就没法按域名分流 | 设置 → 隐私和安全 → 安全 →「使用安全 DNS」（Edge：隐私、搜索和服务 → 安全性） | 设置 → 隐私与安全 →「基于 HTTPS 的 DNS」选「关闭」 |
-| 限制 WebRTC | 网页能用它探测你的 IP；探测服务器在国内时，请求会直连出去，暴露真实 IP | 装 Google 的「WebRTC Network Limiter」，选「Disable non-proxied UDP」（网页视频通话可能受影响） | `about:config` 里把 `media.peerconnection.enabled` 设成 `false` |
-| **关掉 HTTP/3（QUIC）** | 组合配置在 TUN 里对 UDP 443 做 `REJECT`（不会回 ICMP 拒绝包）；**浏览器不关 QUIC 的话，每次打开网页都会死等 QUIC 超时才回退 TCP，表现为无论切什么节点都很卡** | `chrome://flags/#enable-quic`（Edge：`edge://flags/#enable-quic`）设为 Disabled 并重启浏览器 | `about:config` 里把 `network.http.http3.enable` 设成 `false` |
-| 关掉浏览器定位权限（**macOS 必看**） | macOS 定位服务会扫描周边 Wi-Fi 的 MAC 地址（BSSID），即使代理无泄露，Google 也能直接精准定位到所在城市 | 浏览器里拒绝位置请求；**macOS 还要在「系统设置 → 隐私与安全性 → 定位服务」关掉 Chrome / Safari 权限** | 同左 |
-| 关掉浏览器自带的 VPN 或代理 | 开着的话，出口就不是 Clash 选的节点 | 关掉这类功能和扩展（**Safari 请关掉 iCloud 专用代理和「隐藏 IP 地址」；Safari 默认开 HTTP/3，访问 AI / Google 更推荐按上表配好的 Chrome**） | 同左 |
+### 一、各浏览器设置方法
 
-**测一遍**：开着 TUN，保持「规则」模式，用访问 AI 的那个浏览器打开下面几个网站。
+#### 1. Chrome / Edge / Brave（Chromium 内核）
 
-- [ ] WebRTC：[browserleaks.com/webrtc](https://browserleaks.com/webrtc) 里不应出现本地网络的公网 IP
-- [ ] DNS：[browserleaks.com/dns](https://browserleaks.com/dns) 或 [ipleak.net](https://ipleak.net) 列出的 DNS 服务器里不应有国内的（电信、联通、移动、阿里、腾讯、114 等）；「DNS 和出口 IP 不在同一地区」这类提示可以不管
-- [ ] IPv6：[test-ipv6.com](https://test-ipv6.com) 显示没有 IPv6 地址
-- [ ] HTTP/3：[cloudflare-quic.com](https://cloudflare-quic.com) 显示用的是 HTTP/2
+1. **关掉安全 DNS（DoH）**：
+   - Chrome：`设置 → 隐私和安全 → 安全 → 使用安全 DNS` 关闭；
+   - Edge：`设置 → 隐私、搜索和服务 → 安全性 → 使用安全的 DNS` 关闭。
+   - *原因*：浏览器自己发 DoH 会绕过 Clash 的 Fake-IP 分流，并可能开启 ECH 隐藏域名。
+2. **关掉 HTTP/3（QUIC）**：
+   - 地址栏打开 `chrome://flags/#enable-quic`（Edge 用 `edge://flags/#enable-quic`，Brave 用 `brave://flags/#enable-quic`），设为 **`Disabled`** 并重启浏览器。
+   - *原因*：配置在 TUN 里对 UDP 443 做 `REJECT`（不会回 ICMP 拒绝包）；**不关 QUIC 的话，每次打开网页都会死等 QUIC 超时才回退 TCP，表现为无论切什么节点都很卡**。
+3. **限制 WebRTC**：
+   - 安装 Google 官方扩展 **WebRTC Network Limiter**，在扩展选项里选 **`Disable non-proxied UDP`**（需要网页视频通话时可临时切回默认）。
 
-这些网站走的是「其他」层，显示的是「其他」层节点的 IP。AI 的出口看 `https://claude.ai/cdn-cgi/trace` 里的 `loc=`。
+#### 2. Firefox / Zen Browser（Gecko 内核）
+
+1. **关掉安全 DNS（DoH）**：
+   - `设置 → 隐私与安全 → 基于 HTTPS 的 DNS` 选 **`关闭`**（或在 `about:config` 将 `network.trr.mode` 设为 **`5`**）。
+2. **关掉 HTTP/3（QUIC）**：
+   - 地址栏输入 `about:config` 回车接受风险提示 → 搜索 `network.http.http3.enable` → 双击改为 **`false`**。
+3. **关闭或限制 WebRTC（重点避坑）**：
+   - **不要使用 `WebRTC Control` 这类只改 `webRTCIPHandlingPolicy` 的扩展**：在 Firefox / Zen 中，`disable_non_proxied_udp` 映射为 `media.peerconnection.ice.proxy_only_if_behind_proxy`。而 Clash TUN 模式关闭了「系统代理」，浏览器认为当前没有配置代理，该策略会自动回退放行 UDP；一旦网页塞入国内 STUN 服务器（走 `loyal-direct` 直连），就会把真实公网 IP 反射出来（脚本注入也存在首屏竞态）。
+   - **正确做法（先卸载 `WebRTC Control` 防权限冲突，再二选一）**：
+     - **方案 A（推荐，100% 零泄露）**：在 `about:config` 将 `media.peerconnection.enabled` 设为 **`false`**。如果想要工具栏一键开关，可安装直接控制该原生开关的 [Disable WebRTC](https://addons.mozilla.org/firefox/addon/happy-bonobo-disable-webrtc/)（作者 Chris Tomlinson；默认绿盾牌 = 彻底关闭 WebRTC，需要网页语音/视频时点一下变红临时开启，用完再点回）。
+     - **方案 B（需常驻网页通话时）**：保持 `media.peerconnection.enabled` 为 `true`，在 `about:config` 把 `media.peerconnection.ice.default_address_only` 和 `media.peerconnection.ice.no_host` 都改为 **`true`**（强制只走默认 TUN 路由、不暴露内网 IP；但分流模式下国内 STUN 仍可能反映射出直连 IP，高风控场景建议用方案 A）。
+
+#### 3. 通用项与 macOS / Safari 特别注意
+
+- **关掉浏览器定位权限（macOS 必看）**：在网页弹窗里拒绝位置请求；**macOS 还要到「系统设置 → 隐私与安全性 → 定位服务」关掉对应浏览器的权限**，否则系统会扫描周边 Wi-Fi 的 BSSID，Google 无需 IP 也能精准定位到所在城市。
+- **关掉浏览器自带 VPN / 代理扩展**：否则出口不再受 Clash 控制。Safari 需关闭 iCloud 专用代理和「隐藏 IP 地址」；由于 Safari 默认开启 HTTP/3 且缺少细粒度开关，访问 AI / Google 更推荐按上表配好的 Chrome / Edge / Zen / Firefox。
+
+### 二、配置完测一遍
+
+开着 TUN、保持「规则」模式，用要访问 AI 的浏览器打开下面几个页面自检：
+
+- [ ] **WebRTC**：[browserleaks.com/webrtc](https://browserleaks.com/webrtc) 里不应出现本地网络的公网 IP（按方案 A 彻底关闭时应显示 WebRTC 不可用）
+- [ ] **DNS**：[browserleaks.com/dns](https://browserleaks.com/dns) 或 [ipleak.net](https://ipleak.net) 列出的 DNS 服务器里不应有国内的（电信、联通、移动、阿里、腾讯、114 等）；「DNS 和出口 IP 不在同一地区」这类提示可以不管
+- [ ] **IPv6**：[test-ipv6.com](https://test-ipv6.com) 显示没有 IPv6 地址
+- [ ] **HTTP/3**：[cloudflare-quic.com](https://cloudflare-quic.com) 显示用的是 HTTP/2
+
+以上检测站走的是「其他」层，显示的是「其他」层节点的 IP。AI 层的实际出口可打开 `https://claude.ai/cdn-cgi/trace` 看 `loc=` 字段。
 
 ## 手动配置
 
@@ -211,15 +236,16 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
 | 情况 | 怎么办 |
 | --- | --- |
 | TUN 关着时，AI 也会直连 | 用 AI 时一直开着 TUN；不想挂代理时切到「安全直连」配置并保持 TUN 开着 |
-| 机场更新了节点列表，「组合配置」里还是旧节点 | 先在 Clash Verge「订阅」页更新订阅，再运行脚本加 `-UpdateNodes`（Windows）或 `--update-nodes`（macOS / Linux）同步 |
+| 机场更新了节点列表，「组合配置」里还是旧节点 | 先在 Clash Verge「订阅」页更新订阅，再运行脚本加 `-UpdateNodes`（Windows）或 `--update-nodes`（macOS / Linux）同步；若删除并重新导入过订阅（底层文件名已变），不带该参数完整重跑一次脚本即可 |
+| 换连了新的 Wi-Fi / 手机热点，或改用 USB 网络共享 | Linux NetworkManager 按连接档案存 IPv6，连上新网络后跑一次 `--verify` 确认没有公网 IPv6 绕过（或手动关掉新连接的 IPv6）；双出口下若换了网卡设备名（如无线热点改 USB 共享网络），重跑一次脚本更新绑定网卡 |
 | 机场给节点改了名，选中的 AI 节点没了 | AI 层会退回「拒绝」，重新选一个；新名字不符合 `filter` 的话，顺手改 filter |
 | 换了 AI 节点 | 出口 IP 一变就是风控点，尽量别换；真要换，把时区也换成同一地区 |
 | 某个程序在 TUN 下连不上，或者登录、通话异常 | 它可能必须拿到真实 IP，把它的域名加进 `fake-ip-filter` |
 | 刚切换完 DNS 层或 AI 层的节点 | DNS 可能还会沿用旧连接一小会儿，重新激活一下配置 |
 | 打开广告拦截后个别网页异常 | 切回 PASS |
 | Gemini 提示地区不支持，或者打不开 | Gemini 跟着「其他」层走。先确认 TUN 开着，再跑验证看「Google 认定的地区」，「其他」层别选香港这类不支持的地区。有的机场的节点被 Google 限制，地区对了也用不了，换一家机场的节点试试。以前在 TUN 关着时访问过 Gemini 的，清掉 google.com 的网站数据再登录 |
-| 无论切什么节点都很卡，或 Google 仍显示中国 / 当前城市 | 先跑一次 `--verify` / `-Verify` 重点看四项：① 物理网卡是否还留着公网 IPv6 / IPv6 默认路由 / IPv6 DNS（会绕过 IPv4 TUN 一边撞墙超时一边泄露真实城市）；② 浏览器是否关了 HTTP/3（QUIC）和安全 DNS（DoH）；③ macOS 的 TUN 栈是否为 `mixed`、系统 DNS 是否真的拿到 `198.18.x.x`；④ 看 Google 搜索页底部的来源小字：「根据你的设备」= 在 macOS 定位服务里关掉浏览器权限，「根据你的 IP 地址」= 排查 IPv6 / DNS 泄露，「根据你过去的活动记录」= 账号在手机等设备上留下的历史定位 |
-| 开着 TUN 时，有的局域网工具或其他 VPN 用不了 | 严格路由会挡掉绕开 Clash 的连接，用它们时先关 TUN |
+| 无论切什么节点都很卡，或 Google 仍显示中国 / 当前城市 | 先跑一次 `--verify` / `-Verify` 重点看五项：① 物理网卡是否还留着公网 IPv6 / IPv6 默认路由 / IPv6 DNS（会绕过 IPv4 TUN 一边撞墙超时一边泄露真实城市）；② 浏览器是否关了 HTTP/3（QUIC）、安全 DNS（DoH）与 WebRTC；③ 系统时间是否准确（双系统切回常歪几小时导致 DoH 与节点握手失败）；④ macOS 的 TUN 栈是否为 `mixed`、系统 DNS 是否真的拿到 `198.18.x.x`；⑤ 看 Google 搜索页底部的来源小字：「根据你的设备」= 在 macOS 定位服务里关掉浏览器权限，「根据你的 IP 地址」= 排查 IPv6 / DNS / WebRTC 泄露，「根据你过去的活动记录」= 账号在手机等设备上留下的历史定位 |
+| 开着 TUN 时，有的局域网工具、Docker / Podman 容器网桥或其他 VPN 用不了 | `strict-route` 会拦截不经 Clash TUN 的转发连接，用它们时先关 TUN（或在 TUN 设置里按需加 `route-exclude-address`） |
 | Google 的大流量（YouTube、Chrome 和安卓更新）也走代理 | 这是为了不让 Google 看到真实 IP；在意流量的话，给「其他」层选一个能用 Google 的低倍率节点 |
 
 ## 规则来源

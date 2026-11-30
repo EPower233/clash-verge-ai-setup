@@ -281,7 +281,7 @@ update_nodes() {
             out_lines+=("$l")
         elif [[ -n $cur_src && $l == '    payload:' ]]; then
             pl=$(proxies_payload "$cur_src")
-            [[ -n $pl ]] || die "订阅文件 $cur_src 不存在或没有节点，请先在 Clash Verge 订阅页更新订阅。"
+            [[ -n $pl ]] || die "订阅文件 $cur_src 不存在或没有节点：请先在 Clash Verge 订阅页更新订阅；若已删除或重新导入过订阅（底层文件名已变），请不带 --update-nodes 重新运行一次脚本。"
             out_lines+=('    payload:' "$pl")
             cur_src='' in_payload=1 count=$(( count + 1 ))
         else
@@ -310,16 +310,26 @@ dns_a() { # 先问外部 DNS（被 Clash 接管时应拿到假 IP）；没有 di
 }
 # split 双出口：分别下载 1 MB，看是哪块网卡在收（会经 Clash 出口用掉约 1 MB 流量）
 test_split_exit() {
-    local kind url range want other what w0 o0 got w o detail
+    local kind url range want other what w0 o0 got w o detail probe
     for kind in proxy direct; do
         if [[ $kind == proxy ]]; then url='https://speed.cloudflare.com/__down?bytes=1048576' range='' want=$1 other=$2 what="代理流量走 Clash 出口（$1）"
         else url='https://mirrors.aliyun.com/ubuntu/ls-lR.gz' range='0-1048575' want=$2 other=$1 what="直连流量走默认出口（$2）"; fi
-        w0=$(cat "/sys/class/net/$want/statistics/rx_bytes"); o0=$(cat "/sys/class/net/$other/statistics/rx_bytes")
+        w0=$(cat "/sys/class/net/$want/statistics/rx_bytes" 2>/dev/null || echo 0)
+        o0=$(cat "/sys/class/net/$other/statistics/rx_bytes" 2>/dev/null || echo 0)
         got=$(curl -s -o /dev/null -m 30 ${range:+-r "$range"} -w '%{size_download}' "$url" 2>/dev/null); got=${got%%.*}; got=${got:-0}
-        w=$(( $(cat "/sys/class/net/$want/statistics/rx_bytes") - w0 )); o=$(( $(cat "/sys/class/net/$other/statistics/rx_bytes") - o0 ))
+        w=$(( $(cat "/sys/class/net/$want/statistics/rx_bytes" 2>/dev/null || echo 0) - w0 ))
+        o=$(( $(cat "/sys/class/net/$other/statistics/rx_bytes" 2>/dev/null || echo 0) - o0 ))
         detail="$want 收到 $(( w / 1024 )) KB，$other 收到 $(( o / 1024 )) KB"
         if (( got < 524288 )); then mark 跳过 "$what" "下载没成功（只下到 $(( got / 1024 )) KB）"
         elif (( w * 10 >= got * 9 && o * 2 < got )); then mark 通过 "$what" "$detail"
+        elif [[ $kind == direct ]] && (( o * 10 >= got * 9 )); then
+            if [[ $(cat "/sys/class/net/$want/operstate" 2>/dev/null) != up ]]; then
+                mark 通过 "默认出口（$want）未连接已自动切备用" "$detail（已正常改走 $other）"
+            else
+                probe=$(curl --interface "$want" -s -o /dev/null -m 4 -w '%{http_code}' 'https://223.5.5.5/resolve?name=qq.com&type=A' 2>/dev/null)
+                if [[ $probe != 200 ]]; then mark 通过 "默认出口（$want）断外网已自动切备用" "$detail（当前不通外网，已正常改走 $other）"
+                else mark 失败 "$what" "$detail"; fi
+            fi
         else mark 失败 "$what" "$detail"; fi
     done
 }
@@ -359,6 +369,51 @@ print(q, d)
         if [[ $d == off ]]; then mark 通过 "${name} 已关安全 DNS（DoH）" 'dns_over_https = off'
         else mark 提醒 "${name} 还没关安全 DNS（DoH）" "当前模式为 ${d}，会绕过 Clash 的 Fake-IP：到浏览器设置关闭「使用安全 DNS」"; fi
     }
+    check_gecko_browser() {
+        local name=$1 r pf pfile='' extfile ext_flat rtc_off=0
+        shift
+        local -a cands=()
+        for r in "$@"; do
+            [[ -d $r ]] || continue
+            for pf in "$r"/*/prefs.js; do [[ -f $pf ]] && cands+=("$pf"); done
+        done
+        (( ${#cands[@]} )) || return 0
+        pfile=$(ls -1t "${cands[@]}" 2>/dev/null | head -1)
+        [[ -n $pfile && -f $pfile ]] || return 0
+        extfile="${pfile%/prefs.js}/extension-settings.json"
+        ext_flat=$(tr -d '[:space:]' < "$extfile" 2>/dev/null || true)
+        if grep -Eq '^user_pref\("network\.http\.http3\.enable",[[:space:]]*false\);' "$pfile" 2>/dev/null; then
+            mark 通过 "${name} 已关 HTTP/3（QUIC）" 'network.http.http3.enable = false'
+        else
+            mark 提醒 "${name} 还没关 HTTP/3（QUIC）" 'TUN 会静默丢弃 UDP 443，不关会导致网页卡顿：about:config 把 network.http.http3.enable 设为 false'
+        fi
+        if grep -Eq '^user_pref\("network\.trr\.mode",[[:space:]]*5\);' "$pfile" 2>/dev/null; then
+            mark 通过 "${name} 已关安全 DNS（DoH）" 'network.trr.mode = 5'
+        else
+            mark 提醒 "${name} 未显式关闭安全 DNS（DoH）" '建议到设置 → 隐私与安全 →「基于 HTTPS 的 DNS」选「关闭」（或 about:config 设 network.trr.mode = 5）'
+        fi
+        if grep -Eq '^user_pref\("media\.peerconnection\.enabled",[[:space:]]*false\);' "$pfile" 2>/dev/null || [[ $ext_flat == *'"network.peerConnectionEnabled":'*'"value":false'* ]]; then
+            rtc_off=1
+        fi
+        if [[ $ext_flat == *'jid0-oFxt2GoakYukFl7Yp42Kq@jetpack'* ]] && (( ! rtc_off )); then
+            mark 提醒 "${name} 装有 WebRTC Control（TUN 下会失效）" 'TUN 无系统代理下它会回退放行 UDP 暴露国内 STUN 真实 IP：请卸载它，改设 media.peerconnection.enabled = false 或装 Disable WebRTC'
+        elif (( rtc_off )); then
+            mark 通过 "${name} 已关闭 WebRTC" 'media.peerconnection.enabled = false'
+        elif grep -Eq '^user_pref\("media\.peerconnection\.ice\.default_address_only",[[:space:]]*true\);' "$pfile" 2>/dev/null && grep -Eq '^user_pref\("media\.peerconnection\.ice\.no_host",[[:space:]]*true\);' "$pfile" 2>/dev/null; then
+            mark 通过 "${name} 已限制 WebRTC 网卡暴露" 'default_address_only + no_host（注意国内 STUN 仍可能走直连，高风控场景建议关 media.peerconnection.enabled）'
+        else
+            mark 提醒 "${name} 未关闭 WebRTC" '分流模式下网页可借国内 STUN 直连套出真实公网 IP：建议 about:config 设 media.peerconnection.enabled = false 或装 Disable WebRTC'
+        fi
+    }
+    check_clock_skew() {
+        local ts=$1 now diff re_num='^[0-9]+$'
+        ts=${ts%%.*}
+        [[ $ts =~ $re_num ]] || return 0
+        now=$(date +%s)
+        diff=$(( now > ts ? now - ts : ts - now ))
+        if (( diff > 60 )); then mark 失败 '系统时间准确' "本机与标准时间相差 ${diff} 秒，会导致加密 DNS（DoH）和代理节点握手失败，请检查自动对时"
+        else mark 通过 '系统时间准确' "误差 ${diff} 秒"; fi
+    }
     trace() { curl -s -m 15 "$1" 2>/dev/null; }
     kv() { sed -n "s/^$1=//p" <<< "$2" | head -1; }
     # TUN 网卡：Clash 的 TUN 地址是 198.18.0.1（Linux 版默认不写设备名，所以按地址找）
@@ -380,7 +435,7 @@ print(q, d)
     fi
     [[ $mode == all ]] && dual_text="all（开 TUN 时一切走 $clash_if，关 TUN 走 $def_if）"
     [[ $mode == split ]] && dual_text="split（代理走 $clash_if，直连走 $def_if）"
-    local cur_uid='' cur_name='' safe_active=0 first
+    local cur_uid='' cur_name='' combined_active=0 safe_active=0 first
     cur_uid=$(trim "$(sed -n 's/^current:[[:space:]]*//p' "$VERGE_DIR/profiles.yaml" 2>/dev/null | head -1)")
     if [[ -n $cur_uid ]]; then
         read_subscriptions
@@ -390,6 +445,7 @@ print(q, d)
                 if [[ -n ${SUB_FILE[d]} && -f $VERGE_DIR/profiles/${SUB_FILE[d]} ]]; then
                     first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[d]}" || true
                     first=${first#$'\xef\xbb\xbf'}
+                    [[ $first == "$PROFILE_MARKER"* ]] && combined_active=1
                     [[ $first == "$SAFE_DIRECT_MARKER"* ]] && safe_active=1
                 fi
                 break
@@ -398,6 +454,9 @@ print(q, d)
     fi
     say ''
     say "TUN：$([[ -n $tun_if ]] && echo "开（$tun_if）" || echo 关)；当前配置：${cur_name:-未知}；双出口：$dual_text" "$CYAN"
+    if (( ! combined_active && ! safe_active )); then
+        mark 失败 '当前启用的配置' "当前是「${cur_name:-$cur_uid}」，不是「组合配置」或「安全直连」，分流与防泄露规则未生效：请到订阅页启用「组合配置」"
+    fi
     if [[ -n $tun_if ]]; then
         if (( safe_active )); then
             if [[ -z $(trace https://claude.ai/cdn-cgi/trace) ]]; then mark 通过 '安全直连已拦截 AI（claude.ai）' '连接已拒绝，未用真实 IP 发出'
@@ -415,7 +474,7 @@ print(q, d)
             elif [[ $(kv loc "$c") =~ ^(CN|HK|MO|RU|IR|KP)$ ]]; then mark 失败 'Claude 走 AI 节点' "出口 $(kv ip "$c") 在 $(kv loc "$c")，这个地区不支持 AI"
             else mark 通过 'Claude 走 AI 节点' "出口 $(kv ip "$c")，地区 $(kv loc "$c")"; fi
             c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
-            if [[ -n $c ]]; then mark 信息 '其他网站的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是「其他」层所选节点）"; else mark 失败 '其他网站的出口' '没有响应'; fi
+            if [[ -n $c ]]; then mark 信息 '其他网站的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是「其他」层所选节点）"; check_clock_skew "$(kv ts "$c")"; else mark 失败 '其他网站的出口' '没有响应'; fi
             # Google 的请求全部走「其他」层，Google 按它认定的地区决定 Gemini 能不能用
             gl=$(curl -s -m 15 -A 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36' -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null | grep -oE '"GL":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
             if [[ -z $gl ]]; then mark 跳过 'Google 认定的地区' '没取到（YouTube 没有响应）'
@@ -441,7 +500,7 @@ print(q, d)
     else
         mark 跳过 'Claude / DNS 相关检查' 'TUN 关着时这些请求会直连出去，所以不测；打开 TUN 后再运行一次 --verify'
         c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
-        [[ -n $c ]] && mark 信息 'TUN 关时的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是本地网络）"
+        if [[ -n $c ]]; then mark 信息 'TUN 关时的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是本地网络）"; check_clock_skew "$(kv ts "$c")"; fi
         if [[ -n $mode ]]; then
             dev=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
             if [[ -n $dev ]] && { [[ -n $def_if && $dev == "$def_if" ]] || [[ -z $def_if && $dev != "$clash_if" ]]; }; then
@@ -479,6 +538,11 @@ print(q, d)
     elif ! grep -vqE '^127\.0\.0\.1:1053$' <<< "$listen"; then mark 通过 'DNS 只监听本机' '只有 127.0.0.1:1053'
     else mark 失败 'DNS 只监听本机' "$(tr '\n' ' ' <<< "$listen")"; fi
     if [[ -f $VERGE_DIR/config.yaml ]]; then
+        local mode_val
+        mode_val=$(unquote "$(sed -n 's/^mode:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)")
+        if [[ $mode_val == direct ]]; then mark 失败 'Clash 运行模式' '当前处于「直连（direct）」模式，所有分流与防泄露规则均被跳过！请切回「规则（rule）」模式'
+        elif [[ $mode_val == global ]]; then mark 提醒 'Clash 运行模式' '当前处于「全局（global）」模式，国内网站也会走代理；日常建议保持「规则（rule）」模式'
+        elif [[ -n $mode_val ]]; then mark 通过 'Clash 运行模式' "${mode_val}（规则模式）"; fi
         stack_val=$(unquote "$(sed -n 's/^  stack:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)")
         if [[ -n $stack_val && ! $stack_val =~ ^(system|gvisor|mixed)$ ]]; then
             mark 失败 'TUN 协议栈合法' "当前是 $stack_val（非法值，会导致 TUN 启动失败），请改为 mixed 或 gvisor"
@@ -496,9 +560,39 @@ print(q, d)
             fi
         fi
     fi
+    if [[ -f $VERGE_DIR/verge.yaml ]]; then
+        if grep -Eq '^enable_dns_settings:[[:space:]]*true([[:space:]]|$)' "$VERGE_DIR/verge.yaml" 2>/dev/null; then
+            mark 失败 'Clash Verge DNS 覆写已关闭' 'enable_dns_settings 为 true，会覆盖整套防泄露 DNS 分流！请关掉「DNS 覆写」或重新运行脚本'
+        fi
+        if grep -Eq '^enable_system_proxy:[[:space:]]*true([[:space:]]|$)' "$VERGE_DIR/verge.yaml" 2>/dev/null; then
+            mark 提醒 'Clash Verge 系统代理开关' '当前开着系统代理，纯 TUN 模式下建议关闭系统代理'
+        fi
+    fi
+    if [[ -n $mode && -n $def_if && -n $clash_if ]]; then
+        local mw mf
+        mw=$(route_metric "$def_if"); mf=$(route_metric "$clash_if")
+        if [[ -n $mw && -n $mf ]] && (( mw >= mf )); then
+            mark 提醒 '双出口网卡跃点数顺序' "${def_if}（${mw}）不小于 ${clash_if}（${mf}），关 TUN 时可能走错出口，重新运行脚本可修复"
+        fi
+    fi
+    if command -v gsettings >/dev/null 2>&1; then
+        local gmode
+        gmode=$(gsettings get org.gnome.system.proxy mode 2>/dev/null | tr -d "'")
+        if [[ $gmode == manual || $gmode == auto ]]; then
+            mark 提醒 '桌面系统代理残留' "GNOME 系统代理模式为 ${gmode}，纯 TUN 模式下建议设为 none，防残留旧端口断网"
+        fi
+    fi
+    local ev env_px=''
+    for ev in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do
+        [[ -n ${!ev:-} ]] && env_px+="${env_px:+；}${ev}=${!ev}"
+    done
+    [[ -n $env_px ]] && mark 提醒 '环境变量代理残留' "检测到 ${env_px}，纯 TUN 模式下可能导致命令行或客户端连不上旧端口"
     check_chromium_browser Chrome "${XDG_CONFIG_HOME:-$HOME/.config}/google-chrome/Local State" chrome
     check_chromium_browser Chromium "${XDG_CONFIG_HOME:-$HOME/.config}/chromium/Local State" chrome
     check_chromium_browser Edge "${XDG_CONFIG_HOME:-$HOME/.config}/microsoft-edge/Local State" edge
+    check_chromium_browser Brave "${XDG_CONFIG_HOME:-$HOME/.config}/BraveSoftware/Brave-Browser/Local State" brave
+    check_gecko_browser Firefox "$HOME/.mozilla/firefox" "$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox"
+    check_gecko_browser 'Zen Browser' "${XDG_CONFIG_HOME:-$HOME/.config}/zen" "$HOME/.zen" "$HOME/.var/app/app.zen_browser.zen/.zen" "$HOME/.var/app/io.github.zen_browser.zen/.zen"
     say ''
     say "通过 $ok 项，失败 $bad 项。失效保护需要手动测：AI 组临时选「拒绝」，claude.ai 应该打不开。" "$( (( bad )) && echo "$RED" || echo "$GREEN")"
     (( bad == 0 ))
@@ -554,6 +648,14 @@ SHARED_AI_EXCLUDE=$(cat <<'YAML'
       - '+.envato-static.com'
       - '+.envatousercontent.com'
       - '+.themeforest.net'
+      # 模型权重与插件仓库（动辄数 GB 且不锁账号地区）：送去「其他」层免得烧掉高倍率 AI 节点流量，「安全直连」下也不封死
+      - '+.huggingface.co'
+      - '+.hf.co'
+      - '+.hf.space'
+      - '+.ollama.com'
+      - '+.comfy.org'
+      - '+.comfyci.org'
+      - '+.comfyregistry.org'
 YAML
 )
 
@@ -595,6 +697,13 @@ SHARED_FAKE_IP_FILTER=$(cat <<'YAML'
     - '*.msftconnecttest.com'
     - '*.msftncsi.com'
     - 'captive.apple.com'
+    - 'nmcheck.gnome.org'
+    - 'networkcheck.kde.org'
+    - 'connectivity-check.ubuntu.com'
+    - 'fedoraproject.org'
+    - 'ping.archlinux.org'
+    - 'conncheck.opensuse.org'
+    - 'detectportal.firefox.com'
     - 'stun.*.*'
     - 'stun.*.*.*'
     - 'localhost.ptlogin2.qq.com'
@@ -612,6 +721,8 @@ sniffer:
       ports: [80, '8080-8880']
     TLS:
       ports: [443, 8443, 9443]
+    QUIC:
+      ports: [443, 8443]
   skip-domain:
     - +.apple.co
     - Mijia Cloud
@@ -763,7 +874,7 @@ rule-providers:
     proxy: 其他
 
 rules:
-  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,google),(RULE-SET,ai-core),(RULE-SET,ai-auth),(GEOSITE,anthropic),(RULE-SET,ai-list),(GEOSITE,category-ai-!cn),(IP-CIDR,160.79.104.0/21,no-resolve),(IP-CIDR6,2607:6bc0::/32,no-resolve),(IP-ASN,399358,no-resolve),(DOMAIN-SUFFIX,bing.com),(RULE-SET,loyal-proxy)))),REJECT
   - GEOSITE,google,其他
   - RULE-SET,ai-core,AI
   - RULE-SET,ai-auth,AI
@@ -775,13 +886,16 @@ rules:
   - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
   - IP-ASN,399358,AI,no-resolve
   - RULE-SET,loyal-private,{{DIRECT_TARGET}}
+  - GEOSITE,private,{{DIRECT_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
   - DOMAIN-SUFFIX,bing.com,其他
   - RULE-SET,loyal-proxy,其他
   - RULE-SET,loyal-direct,{{DIRECT_TARGET}}
   - RULE-SET,loyal-lancidr,{{DIRECT_TARGET}},no-resolve
+  - GEOIP,private,{{DIRECT_TARGET}},no-resolve
   - RULE-SET,loyal-telegramcidr,其他,no-resolve
   - RULE-SET,loyal-cncidr,{{DIRECT_TARGET}}
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - MATCH,其他
 
 dns:
@@ -804,6 +918,7 @@ dns:
     'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:loyal-private': [{{PRIVATE_DNS}}]
+    'geosite:private': [{{PRIVATE_DNS}}]
     'rule-set:loyal-direct': {{DIRECT_DNS}}
 
 {{SHARED_SNIFFER}}
@@ -849,31 +964,30 @@ rule-providers:
     format: yaml
     url: 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml'
     path: ./ruleset/meta-ai-noncn.yaml
-    interval: 86400
+    interval: 86400{{SAFE_RULE_PROXY}}
   loyal-private:
     type: http
     behavior: domain
     format: yaml
     url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/private.txt'
     path: ./ruleset/loyal-private.yaml
-    interval: 86400
+    interval: 86400{{SAFE_RULE_PROXY}}
   loyal-reject:
     type: http
     behavior: domain
     format: yaml
     url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt'
     path: ./ruleset/loyal-reject.yaml
-    interval: 86400
+    interval: 86400{{SAFE_RULE_PROXY}}
   loyal-lancidr:
     type: http
     behavior: ipcidr
     format: yaml
     url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/lancidr.txt'
     path: ./ruleset/loyal-lancidr.yaml
-    interval: 86400
+    interval: 86400{{SAFE_RULE_PROXY}}
 
 rules:
-  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - GEOSITE,google,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
@@ -884,8 +998,10 @@ rules:
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
   - RULE-SET,loyal-private,{{SAFE_TARGET}}
+  - GEOSITE,private,{{SAFE_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
   - RULE-SET,loyal-lancidr,{{SAFE_TARGET}},no-resolve
+  - GEOIP,private,{{SAFE_TARGET}},no-resolve
   - MATCH,{{SAFE_TARGET}}
 
 dns:
@@ -907,6 +1023,7 @@ dns:
     'rule-set:ai-list': 'rcode://refused'
     'geosite:category-ai-!cn': 'rcode://refused'
     'rule-set:loyal-private': [{{SAFE_PRIVATE_DNS}}]
+    'geosite:private': [{{SAFE_PRIVATE_DNS}}]
 
 {{SHARED_SNIFFER}}
 YAML
@@ -917,9 +1034,11 @@ current_timezone() { timedatectl show -p Timezone --value 2>/dev/null || readlin
 route_metric() { ip -4 route show default dev "$1" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "metric") { print $(i + 1); exit }}'; }
 NTP_DROPIN=/etc/systemd/timesyncd.conf.d/50-clash-ai.conf
 RPFILTER_CONF=/etc/sysctl.d/99-clash-ai-rpfilter.conf
+NM_IPV6_DISPATCHER=/etc/NetworkManager/dispatcher.d/99-clash-ai-no-ipv6
 NTP_SET=0
 RPFILTER_SET=0
 FIREWALLD_SET=0
+NM_IPV6_HOOK_SET=0
 
 set_timezone() {
     [[ $TIMEZONE == skip ]] && return 0
@@ -981,28 +1100,56 @@ set_firewalld_tun() {
         say 'firewalld 已放行 TUN 虚拟网卡（Mihomo / Meta）'
     fi
 }
-# 组合配置只走 IPv4（ipv6: false），TUN 不接管 ::/0；关闭活动物理网卡连接的 IPv6，防绕过 Clash 导致卡顿和泄露
+# 组合配置只走 IPv4（ipv6: false），TUN 不接管 ::/0；关闭所有已保存及未来新连物理网卡（有线/Wi-Fi/USB 共享）的 IPv6，不动 lo(::1) 与容器网桥
 disable_ipv6_network() {
-    local d n conn method changed=0 left=''
+    local d n uuid ctype cdev cname method changed=0 left=''
     if command -v nmcli >/dev/null 2>&1; then
+        while IFS=':' read -r uuid ctype cdev cname; do
+            [[ $ctype == 802-11-wireless || $ctype == 802-3-ethernet ]] || continue
+            method=$(nmcli -g ipv6.method connection show uuid "$uuid" 2>/dev/null)
+            [[ $method == disabled || $method == ignore ]] && continue
+            if "${SUDO[@]}" nmcli connection modify uuid "$uuid" ipv6.method disabled 2>/dev/null || "${SUDO[@]}" nmcli connection modify uuid "$uuid" ipv6.method ignore; then
+                [[ -n $cdev && $cdev != -- ]] && { "${SUDO[@]}" nmcli device reapply "$cdev" >/dev/null 2>&1 || true; }
+                say "已关闭连接档案「${cname//\\:/:}」的 IPv6"
+                changed=1
+            fi
+        done < <(nmcli -t -f UUID,TYPE,DEVICE,NAME connection show 2>/dev/null)
         for d in /sys/class/net/*; do
             [[ -e $d/device ]] || continue
-            n=${d##*/}
-            conn=$(nmcli -g GENERAL.CONNECTION device show "$n" 2>/dev/null)
-            [[ -n $conn && $conn != -- ]] || continue
-            method=$(nmcli -g ipv6.method connection show "$conn" 2>/dev/null)
-            [[ $method == disabled || $method == ignore ]] && continue
-            if "${SUDO[@]}" nmcli connection modify "$conn" ipv6.method disabled 2>/dev/null || "${SUDO[@]}" nmcli connection modify "$conn" ipv6.method ignore; then
-                "${SUDO[@]}" nmcli device reapply "$n" >/dev/null 2>&1 || say "  「$conn」的 IPv6 改动要等「$n」重新连接后生效" "$YELLOW"
-                say "已关闭「$conn」（$n）的 IPv6（防绕过 Clash 泄露与超时卡顿）"
-                changed=1
-            else
-                say "没关掉「$conn」（$n）的 IPv6，请在网络设置里手动关闭" "$YELLOW"
-            fi
+            "${SUDO[@]}" sysctl -qw "net.ipv6.conf.${d##*/}.disable_ipv6=1" >/dev/null 2>&1 || true
         done
-        (( changed )) || say '活动物理网卡的 NetworkManager 连接已关闭 IPv6（或当前无活动连接）'
+        if "${SUDO[@]}" mkdir -p "${NM_IPV6_DISPATCHER%/*}" &&
+            cat <<'HOOK' | "${SUDO[@]}" tee "$NM_IPV6_DISPATCHER" >/dev/null &&
+#!/bin/sh
+# 由 setup-clash-ai.sh 生成：新连 Wi-Fi / 热点 / USB 物理网卡时自动关闭其 IPv6（不影响 lo ::1 与容器虚拟网桥）
+iface=$1 action=$2
+[ -n "$iface" ] && [ -e "/sys/class/net/$iface/device" ] || exit 0
+case "$action" in
+    pre-up|up|dhcp4-change|dhcp6-change)
+        sysctl -qw "net.ipv6.conf.$iface.disable_ipv6=1" 2>/dev/null || true
+        if [ -n "${CONNECTION_UUID:-}" ] && command -v nmcli >/dev/null 2>&1; then
+            m=$(nmcli -g ipv6.method connection show uuid "$CONNECTION_UUID" 2>/dev/null)
+            if [ "$m" != "disabled" ] && [ "$m" != "ignore" ]; then
+                nmcli connection modify uuid "$CONNECTION_UUID" ipv6.method disabled >/dev/null 2>&1 || true
+            fi
+        fi
+        ;;
+esac
+exit 0
+HOOK
+            "${SUDO[@]}" chown root:root "$NM_IPV6_DISPATCHER" &&
+            "${SUDO[@]}" chmod 0755 "$NM_IPV6_DISPATCHER"; then
+            command -v restorecon >/dev/null 2>&1 && "${SUDO[@]}" restorecon -F "$NM_IPV6_DISPATCHER" >/dev/null 2>&1 || true
+            NM_IPV6_HOOK_SET=1
+            say '已安装 NetworkManager 物理网卡 IPv6 自动防护钩子（日后连新 Wi-Fi / 热点也会自动关 IPv6，不影响本地 ::1 与容器）'
+        fi
+        (( changed )) || say '所有有线/无线连接档案的 IPv6 均已关闭'
     else
-        say '没有 NetworkManager（nmcli），跳过自动关闭物理网卡 IPv6。' "$YELLOW"
+        say '没有 NetworkManager（nmcli），仅对当前物理网卡临时关闭 IPv6。' "$YELLOW"
+        for d in /sys/class/net/*; do
+            [[ -e $d/device ]] || continue
+            "${SUDO[@]}" sysctl -qw "net.ipv6.conf.${d##*/}.disable_ipv6=1" >/dev/null 2>&1 || true
+        done
     fi
     for d in /sys/class/net/*; do
         [[ -e $d/device ]] || continue
@@ -1012,7 +1159,7 @@ disable_ipv6_network() {
         fi
     done
     if [[ -n $left ]]; then
-        say "注意：$left 上仍有公网 IPv6（可能未由 NetworkManager 管理），请手动关闭它的 IPv6 以防绕过 Clash。" "$YELLOW"
+        say "注意：$left 上仍有公网 IPv6，请手动关闭它的 IPv6 以防绕过 Clash。" "$YELLOW"
     fi
 }
 # 双出口：把 Clash 出口跃点数调到 600；若默认出口也是无线网卡等（原跃点数 >= 600），把默认出口调到 100
@@ -1260,7 +1407,7 @@ main() {
     replace_tok "$profile" '{{PRIVATE_DNS}}' "$private_dns"; profile=$REPLY_STR
 
     # 生成「安全直连」配置（封死 AI / KYC / Google / Copilot，放行普通必应搜索与验证码/Apple ID，其余全部直连）
-    local safe_proxies='' safe_group='' safe_target='DIRECT' safe_profile
+    local safe_proxies='' safe_group='' safe_target='DIRECT' safe_rule_proxy='' safe_profile
     local safe_dns="['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
     local safe_private_dns="'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     if [[ $DUAL_EXIT != no ]]; then
@@ -1268,6 +1415,7 @@ main() {
             "$(yq "$DEFAULT_IF")" "$(yq "$CLASH_IF")"
         printf -v safe_group "  - name: 直连\n    type: fallback\n    lazy: false\n    proxies: [直连-默认, 直连-备用]\n    url: 'https://223.5.5.5/resolve?name=qq.com&type=A'\n    expected-status: 200\n    interval: 15\n"
         safe_target='直连'
+        safe_rule_proxy=$'\n    proxy: 直连'
         safe_dns="['https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连']"
         safe_private_dns="$(yq "${LAN_DNS}#直连"), 'https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连'"
     fi
@@ -1276,6 +1424,7 @@ main() {
     replace_tok "$safe_profile" '{{SAFE_GROUP}}' "$safe_group"; safe_profile=$REPLY_STR
     replace_tok "$safe_profile" '{{AD_PROXIES}}' "$ad_proxies"; safe_profile=$REPLY_STR
     replace_tok "$safe_profile" '{{SAFE_TARGET}}' "$safe_target"; safe_profile=$REPLY_STR
+    replace_tok "$safe_profile" '{{SAFE_RULE_PROXY}}' "$safe_rule_proxy"; safe_profile=$REPLY_STR
     replace_tok "$safe_profile" '{{SAFE_DNS}}' "$safe_dns"; safe_profile=$REPLY_STR
     replace_tok "$safe_profile" '{{SAFE_PRIVATE_DNS}}' "$safe_private_dns"; safe_profile=$REPLY_STR
 
@@ -1304,6 +1453,20 @@ main() {
         exit 0
     fi
     rm -f "$check" "$safe_check"
+
+    # 预放规则缓存（趁 Clash Verge 还开着、现有代理可用时先下载；缺哪个下哪个，下不到就等 Clash 启动后自己经代理下）
+    mkdir -p "$VERGE_DIR/ruleset"
+    for i in "${!RULE_FILES[@]}"; do
+        local dest="$VERGE_DIR/ruleset/${RULE_FILES[i]}" url code
+        [[ -s $dest ]] && continue
+        say "  下载规则集 ${RULE_FILES[i]}…"
+        for url in "${RULE_RAW[i]}" "${RULE_CDN[i]}"; do
+            code=$(curl -s -L --connect-timeout 5 -m 25 -o "$dest" -w '%{http_code}' "$url" 2>/dev/null)
+            [[ $code == 200 && -s $dest ]] && break
+            rm -f "$dest"
+        done
+        if [[ -s $dest ]]; then say '    已下载'; else say '    没下到，Clash 启动后会自己经代理下载' "$YELLOW"; fi
+    done
 
     # 等 Clash Verge 退出（指定了别的配置目录时，改的不是正在运行的那份，不用等）
     if [[ -z $CLASH_DIR ]]; then
@@ -1365,6 +1528,7 @@ main() {
     # Clash Verge 基础设置：config.yaml
     local -a cfg=() verge=() pl=() item=()
     read_lines cfg "$VERGE_DIR/config.yaml"
+    set_top_key cfg mode rule
     set_top_key cfg ipv6 false
     set_tun_key cfg device Mihomo
     set_tun_key cfg stack mixed
@@ -1457,20 +1621,6 @@ main() {
     if (( cur >= 0 )); then pl[cur]="current: $uid"; else pl=("current: $uid" "${pl[@]}"); fi
     write_lines "$VERGE_DIR/profiles.yaml" pl || die '写 profiles.yaml 失败。'
 
-    # 预放规则缓存（缺哪个下哪个；下不到就等 Clash 启动后经代理自己下）
-    mkdir -p "$VERGE_DIR/ruleset"
-    for i in "${!RULE_FILES[@]}"; do
-        local dest="$VERGE_DIR/ruleset/${RULE_FILES[i]}" url code
-        [[ -s $dest ]] && continue
-        say "  下载规则集 ${RULE_FILES[i]}…"
-        for url in "${RULE_RAW[i]}" "${RULE_CDN[i]}"; do
-            code=$(curl -s -L --connect-timeout 8 -m 60 -o "$dest" -w '%{http_code}' "$url" 2>/dev/null)
-            [[ $code == 200 && -s $dest ]] && break
-            rm -f "$dest"
-        done
-        if [[ -s $dest ]]; then say '    已下载'; else say '    没下到，Clash 启动后会自己经代理下载' "$YELLOW"; fi
-    done
-
     say ''
     say '=== 配置完成，接下来请手动做三件事 ===' "$GREEN"
     say '  1. 打开 Clash Verge（会自动启用「组合配置」）。'
@@ -1484,6 +1634,7 @@ main() {
     say "  恢复原样：退出 Clash Verge，把 $backup 里的文件拷回 $VERGE_DIR（原来的时区、rp_filter、IPv6 和网络状态记在同目录的 system-state.txt 里；恢复 IPv6 用 nmcli connection modify '连接名' ipv6.method auto）。"
     (( NTP_SET )) && say "  对时设置在 $NTP_DROPIN，删掉它再运行 sudo systemctl restart systemd-timesyncd 就恢复。"
     (( RPFILTER_SET )) && say "  rp_filter 设置在 $RPFILTER_CONF，删掉它再运行 sudo sysctl --system 就恢复默认。"
+    (( NM_IPV6_HOOK_SET )) && say "  新网络自动关 IPv6 钩子在 $NM_IPV6_DISPATCHER，删掉它并用 sudo sysctl -w net.ipv6.conf.网卡名.disable_ipv6=0 即可恢复。"
     (( FIREWALLD_SET )) && say '  firewalld 放行规则恢复：sudo firewall-cmd --permanent --zone=trusted --remove-interface=Mihomo --remove-interface=Meta && sudo firewall-cmd --reload'
     return 0
 }
