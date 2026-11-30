@@ -212,7 +212,7 @@ rules:
   - RULE-SET,ai-core,AI
   - RULE-SET,ai-auth,AI
   - GEOSITE,anthropic,AI
-  # 上游 AI 列表里收得太宽的两家送去「其他」，其余进 AI 层（同时加内置 geosite 离线兜底，防首次启动规则集未下好时漏出）。
+  # 上游 AI 列表里收得太宽的项与模型仓库送去「其他」，其余进 AI 层（带内置 geosite 离线兜底，防首次启动规则集未下好时漏出）。
   - RULE-SET,ai-exclude,其他
   - RULE-SET,ai-list,AI
   - GEOSITE,category-ai-!cn,AI
@@ -312,7 +312,7 @@ dns:
     'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
-    # 2. 局域网、私有域名 → 系统 DNS（带国内加密 DNS 兜底，避免 macOS TUN 下 system 解析器空列表报错）
+    # 2. 局域网、私有域名 → 系统或局域网 DNS（带国内加密 DNS 兜底，避免 macOS TUN 下 system 解析器空列表报错）
     'rule-set:loyal-private': ['system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     'geosite:private': ['system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     # 3. 国内域名 → 国内加密 DNS 直连

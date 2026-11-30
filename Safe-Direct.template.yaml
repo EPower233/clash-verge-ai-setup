@@ -37,7 +37,7 @@ rule-providers:
       - DOMAIN,anthropic.com.cdn.cloudflare.net
       - DOMAIN,anthropic.auth0.com
       - DOMAIN,anthropic-com.ghost.io
-      # AI 身份与资格核验（KYC：Persona / SheerID / Onfido / Veriff / Jumio）
+      # AI 身份与资格核验（KYC：Claude / OpenAI 用的 Persona、Gemini 等用的 SheerID，以及常见海外证件核验）
       - DOMAIN-SUFFIX,withpersona.com
       - DOMAIN-SUFFIX,personacdn.com
       - DOMAIN-SUFFIX,persona-cdn.com
@@ -46,14 +46,14 @@ rule-providers:
       - DOMAIN-SUFFIX,veriff.com
       - DOMAIN-SUFFIX,veriff.me
       - DOMAIN-SUFFIX,jumio.com
-      # 上游 AI 列表没收的 AI 服务与必应 Copilot 接口（普通 bing.com 不拦，保留国内版必应搜索可用）
+      # 上游 AI 列表没收的 AI 服务与必应 Copilot 接口
       - DOMAIN-SUFFIX,character.ai
       - DOMAIN-SUFFIX,characterai.io
       - DOMAIN-SUFFIX,suno.com
       - DOMAIN-SUFFIX,suno.ai
       - DOMAIN,sydney.bing.com
       - DOMAIN,edgeservices.bing.com
-      # 你自己要拦住的 AI 域名写在这里
+      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层，切「安全直连」时也会自动封死）
   ai-exclude:
     type: inline
     behavior: domain
@@ -65,7 +65,7 @@ rule-providers:
       - '+.envato-static.com'
       - '+.envatousercontent.com'
       - '+.themeforest.net'
-      # 模型权重与插件仓库（动辄数 GB 且不锁账号地区）：「安全直连」下放行直连可用的源（如 Ollama），挂代理时走「其他」层省高倍流量
+      # 模型权重与插件仓库（动辄数 GB 且不锁账号地区）：送去「其他」层免得烧掉高倍率 AI 节点流量，「安全直连」下也不封死
       - '+.huggingface.co'
       - '+.hf.co'
       - '+.hf.space'
@@ -128,6 +128,8 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
+    # 只放必须拿到真实地址的域名；某个程序在 TUN 下出问题时，再把它的域名加到这里。
+    # 局域网和保留域名：这些名字本来就不该出局域网
     - '*.lan'
     - '*.local'
     - '*.localdomain'
@@ -136,6 +138,7 @@ dns:
     - '*.test'
     - '*.example'
     - '*.invalid'
+    # 对时：对时程序会缓存地址，拿到假 IP 容易对时失败
     - '+.pool.ntp.org'
     - 'time.*.com'
     - 'time.*.gov'
@@ -160,6 +163,7 @@ dns:
     - '*.time.edu.cn'
     - '*.ntp.org.cn'
     - 'time1.cloud.tencent.com'
+    # Windows / macOS / Linux / Firefox 联网与认证门户检测：拿到假 IP 会让系统误判「无 Internet」（物理网卡绑定探测不通 198.18.x.x）或反复弹认证页
     - '*.msftconnecttest.com'
     - '*.msftncsi.com'
     - 'captive.apple.com'
@@ -170,8 +174,10 @@ dns:
     - 'ping.archlinux.org'
     - 'conncheck.opensuse.org'
     - 'detectportal.firefox.com'
+    # STUN：网页通话、P2P 穿透要用真实地址
     - 'stun.*.*'
     - 'stun.*.*.*'
+    # QQ 快捷登录：必须解析到 127.0.0.1
     - 'localhost.ptlogin2.qq.com'
   default-nameserver: [223.5.5.5, 119.29.29.29]
   direct-nameserver: ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']

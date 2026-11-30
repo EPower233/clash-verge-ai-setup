@@ -1,0 +1,199 @@
+{{BUILD_COMBINED_HEADER}}
+
+mode: rule
+ipv6: false
+unified-delay: true
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+{{BUILD_COMBINED_PROVIDERS}}
+proxy-groups:
+  # AI 层：第一项是「拒绝」，没选过或选中的节点消失时直接断开，不会悄悄换出口。
+  # 只列支持 AI 的地区的节点；机场注明了哪些节点能用 AI 时，按机场的说明改 filter。
+  - name: AI
+    type: select
+    proxies: [REJECT]
+    use: {{USE}}
+    filter: {{AI_FILTER}}
+    exclude-filter: {{AI_EXCLUDE}}
+  # 其他层：其余所有需要代理的流量。
+  - name: 其他
+    type: select
+    use: {{USE}}
+  # DNS 层：Clash 自己查境外域名时从这里出去。默认跟「其他」层走同一个节点，也可以单独选一个；没有直连选项。
+  - name: DNS
+    type: select
+    proxies: [其他]
+    use: {{USE}}
+  # 广告开关：PASS = 关闭（继续往下匹配），REJECT = 开启。
+  - name: 广告拦截
+    type: select
+    proxies: {{AD_PROXIES}}
+  # 全局模式（Clash Verge 首页切到「全局」）用这个组：默认跟「其他」层走，选 AI 就一切走 AI 节点。
+  - name: GLOBAL
+    type: select
+    proxies: [其他, AI]
+    use: {{USE}}
+{{SPLIT_GROUP}}
+rule-providers:
+  # AI 本体与海外专属身份核验（KYC）：挂代理时走 AI 保证同出口 IP；切「安全直连」时直接 REJECT 防泄露。
+{{SHARED_AI_CORE}}
+  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保证过盾/绑卡与 AI 页面同一出口 IP）；切「安全直连」时放行直连不误伤日常网站。
+  ai-auth:
+    type: inline
+    behavior: classical
+    payload:
+      - DOMAIN,challenges.cloudflare.com
+      - DOMAIN-SUFFIX,hcaptcha.com
+      - DOMAIN-SUFFIX,arkoselabs.com
+      - DOMAIN-SUFFIX,funcaptcha.com
+      - DOMAIN,appleid.apple.com
+      - DOMAIN,idmsa.apple.com
+      - DOMAIN,appleid.cdn-apple.com
+      - DOMAIN-SUFFIX,stripe.com
+      - DOMAIN-SUFFIX,stripe.network
+      - DOMAIN-SUFFIX,stripecdn.com
+      - DOMAIN-SUFFIX,sentry.io
+      - DOMAIN-SUFFIX,statsigapi.net
+      - DOMAIN,api.statsig.com
+      - DOMAIN-SUFFIX,featuregates.org
+      - DOMAIN,browser-intake-us5-datadoghq.com
+      - DOMAIN-KEYWORD,datadog
+      - DOMAIN-KEYWORD,sift
+      - DOMAIN-SUFFIX,intercom.io
+      - DOMAIN-SUFFIX,intercomcdn.com
+      - DOMAIN,cdn.usefathom.com
+{{SHARED_AI_EXCLUDE}}
+  ai-list:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.yaml'
+    path: ./ruleset/meta-ai-noncn.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-private:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/private.txt'
+    path: ./ruleset/loyal-private.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-reject:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/reject.txt'
+    path: ./ruleset/loyal-reject.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-proxy:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt'
+    path: ./ruleset/loyal-proxy.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-direct:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt'
+    path: ./ruleset/loyal-direct.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-lancidr:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/lancidr.txt'
+    path: ./ruleset/loyal-lancidr.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-cncidr:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/cncidr.txt'
+    path: ./ruleset/loyal-cncidr.yaml
+    interval: 86400
+    proxy: 其他
+  loyal-telegramcidr:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/telegramcidr.txt'
+    path: ./ruleset/loyal-telegramcidr.yaml
+    interval: 86400
+    proxy: 其他
+
+rules:
+  # 境外与高风控服务（Google / AI / KYC / 必应 / 代理列表）禁掉 HTTP/3（QUIC），强制改用普通 HTTPS（配合下方 QUIC 嗅探，走国内 IP 的 Google QUIC 也会被拦下）；国内直连应用正常放行 QUIC。
+  # 注意：TUN 对 UDP 的 REJECT 不会回 ICMP 拒绝包，浏览器访问境外网站前仍建议顺手关掉 QUIC，避免首包等待回退。
+  - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,google),(RULE-SET,ai-core),(RULE-SET,ai-auth),(GEOSITE,anthropic),(RULE-SET,ai-list),(GEOSITE,category-ai-!cn),(IP-CIDR,160.79.104.0/21,no-resolve),(IP-CIDR6,2607:6bc0::/32,no-resolve),(IP-ASN,399358,no-resolve),(DOMAIN-SUFFIX,bing.com),(RULE-SET,loyal-proxy)))),REJECT
+  # Google 整个走「其他」，包括 Gemini、AI Studio 和 Google 登录：Google 按账号判断地区，同一个账号的请求要从同一个出口出去；
+  # 上游还把 Google 一部分国内能连的域名放进了直连，会带着账号 Cookie 暴露真实 IP。所以「其他」层要选一个能正常用 Google 的节点。
+  - GEOSITE,google,其他
+  # AI 层：自己写的 AI + KYC 清单与配套验证清单最先匹配，不依赖上游。
+  - RULE-SET,ai-core,AI
+  - RULE-SET,ai-auth,AI
+  - GEOSITE,anthropic,AI
+  # 上游 AI 列表里收得太宽的项与模型仓库送去「其他」，其余进 AI 层（带内置 geosite 离线兜底，防首次启动规则集未下好时漏出）。
+  - RULE-SET,ai-exclude,其他
+  - RULE-SET,ai-list,AI
+  - GEOSITE,category-ai-!cn,AI
+  # Anthropic 的 IP 段兜底：域名规则失效时的最后一道防线。
+  - IP-CIDR,160.79.104.0/21,AI,no-resolve
+  - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
+  - IP-ASN,399358,AI,no-resolve
+  # 通用规则：Loyalsoldier（带内置 private 离线兜底）。
+  - RULE-SET,loyal-private,{{DIRECT_TARGET}}
+  - GEOSITE,private,{{DIRECT_TARGET}}
+  - RULE-SET,loyal-reject,广告拦截
+  # 挂代理时必应整个走「其他」，稳定使用国际版搜索，避免被国内 CDN 跳回特供版。
+  - DOMAIN-SUFFIX,bing.com,其他
+  - RULE-SET,loyal-proxy,其他
+  - RULE-SET,loyal-direct,{{DIRECT_TARGET}}
+  - RULE-SET,loyal-lancidr,{{DIRECT_TARGET}},no-resolve
+  - GEOIP,private,{{DIRECT_TARGET}},no-resolve
+  - RULE-SET,loyal-telegramcidr,其他,no-resolve
+  - RULE-SET,loyal-cncidr,{{DIRECT_TARGET}}
+  # 其余未命中直连规则的未知境外 QUIC 一律拒绝，改走普通 HTTPS 进「其他」层。
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  - MATCH,其他
+
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+{{SHARED_FAKE_IP_FILTER}}
+  # 只用来解析下面 DoH 地址里的域名（这里写的全是 IP，基本用不到）。
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  # 固定例外：代理节点自身的地址，直连国内加密 DNS（阿里 + 腾讯）。
+  proxy-server-nameserver: {{PROXY_DNS}}
+  # 直连网站的解析也按下面的 DNS 规则表走。
+  direct-nameserver: {{DIRECT_DNS}}
+  direct-nameserver-follow-policy: true
+  # DNS 规则表第 4 条：其余所有域名，经 DNS 层节点查境外 DoH。
+  nameserver: ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
+  # DNS 规则表（从上往下匹配）
+  nameserver-policy:
+    'rule-set:ai-exclude': ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
+    # 1. AI 本体、KYC、配套登录验证 → AI 层节点
+    'rule-set:ai-core': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'rule-set:ai-auth': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    # 2. 局域网、私有域名 → 系统或局域网 DNS（带国内加密 DNS 兜底，避免 macOS TUN 下 system 解析器空列表报错）
+    'rule-set:loyal-private': [{{PRIVATE_DNS}}]
+    'geosite:private': [{{PRIVATE_DNS}}]
+    # 3. 国内域名 → 国内加密 DNS 直连
+    'rule-set:loyal-direct': {{DIRECT_DNS}}
+
+{{SHARED_SNIFFER}}

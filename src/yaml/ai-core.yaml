@@ -1,0 +1,33 @@
+  ai-core:
+    type: inline
+    behavior: classical
+    payload:
+      # Claude / Anthropic
+      - DOMAIN-SUFFIX,anthropic.com
+      - DOMAIN-SUFFIX,claude.ai
+      - DOMAIN-SUFFIX,claude.com
+      - DOMAIN-SUFFIX,clau.de
+      - DOMAIN-SUFFIX,claudemcpclient.com
+      - DOMAIN-SUFFIX,claudemcpcontent.com
+      - DOMAIN-SUFFIX,claudeusercontent.com
+      - DOMAIN,servd-anthropic-website.b-cdn.net
+      - DOMAIN,anthropic.com.cdn.cloudflare.net
+      - DOMAIN,anthropic.auth0.com
+      - DOMAIN,anthropic-com.ghost.io
+      # AI 身份与资格核验（KYC：Claude / OpenAI 用的 Persona、Gemini 等用的 SheerID，以及常见海外证件核验）
+      - DOMAIN-SUFFIX,withpersona.com
+      - DOMAIN-SUFFIX,personacdn.com
+      - DOMAIN-SUFFIX,persona-cdn.com
+      - DOMAIN-SUFFIX,sheerid.com
+      - DOMAIN-SUFFIX,onfido.com
+      - DOMAIN-SUFFIX,veriff.com
+      - DOMAIN-SUFFIX,veriff.me
+      - DOMAIN-SUFFIX,jumio.com
+      # 上游 AI 列表没收的 AI 服务与必应 Copilot 接口
+      - DOMAIN-SUFFIX,character.ai
+      - DOMAIN-SUFFIX,characterai.io
+      - DOMAIN-SUFFIX,suno.com
+      - DOMAIN-SUFFIX,suno.ai
+      - DOMAIN,sydney.bing.com
+      - DOMAIN,edgeservices.bing.com
+      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层，切「安全直连」时也会自动封死）

@@ -3,13 +3,18 @@
 
   前提：已安装 Clash Verge Rev，并在「订阅」页导入了至少一个订阅。
   用法（在脚本所在文件夹打开管理员 PowerShell）：
-    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1            交互式配置：启动时逐项选择
-    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -UpdateNodes  Clash Verge 更新订阅后，原地刷新「组合配置」里的内联节点（不需要管理员）
-    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -DryRun    只生成并检查配置、预览各层节点，不改任何东西（不需要管理员）
-    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -Verify    配好之后跑一遍验证清单（不需要管理员）
+    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1              交互式配置：启动时逐项选择
+    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -UpdateNodes Clash Verge 更新订阅后，原地刷新「组合配置」里的内联节点（不需要管理员）
+    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -DryRun      只生成并检查配置、预览各层节点，不改任何东西（不需要管理员）
+    powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -Verify      配好之后跑一遍验证清单（不需要管理员）
   本文件必须保存为带 BOM 的 UTF-8，否则 Windows PowerShell 5.1 会把中文读乱。
   每个选项也可以用参数直接给出，给了就不再问，例如：
-    -Subscriptions 'all' -AiKeywords ';GPT' -TimeZone 'Singapore Standard Time' -AdBlock off -DualExit no -Yes
+    -Subscriptions 'all' -AiKeywords ';GPT' -TimeZone 'Singapore Standard Time' -AdBlock off -DualExit no -RestartClash -Yes
+
+  其他参数：
+    -RestartClash  由脚本退出 Clash Verge，改完再自动重新打开（不加就要你自己从托盘图标退出）
+    -SkipSystem    只改 Clash，不动时区、对时和网卡
+    -ClashDir      Clash Verge 配置目录不在默认位置时（例如便携版）用它指定
 
   双出口（-DualExit）：all = 开 TUN 时一切经 Clash 从「Clash 出口」出去，关 TUN 时一切走「默认出口」；
   split = 直连流量走「默认出口」，代理流量（所有节点）走「Clash 出口」。两个出口各是哪块网卡由你选。
@@ -33,6 +38,7 @@ param(
     [Alias('WifiAdapter')][string]$ClashAdapter,                 # Clash 出口：all 时开 TUN 一切走它；split 时只有节点连接走它
     [Alias('HotspotGateway')][string]$LanDns,                    # 双出口时，局域网域名用的 DNS
     [string]$ClashDir,       # Clash Verge 配置目录不在默认位置时（例如便携版）用它指定
+    [switch]$RestartClash,   # 由脚本退出 Clash Verge，改完再自动打开
     [switch]$SkipSystem,     # 只改 Clash，不动时区、对时和网卡
     [switch]$Yes
 )
@@ -46,8 +52,10 @@ $ProfileName = '组合配置'
 $ProfileMarker = '# 组合配置'
 $SafeDirectName = '安全直连'
 $SafeDirectMarker = '# 安全直连'
+$script:ReopenClash = $false
+$script:ClashExe = $null
 
-# 默认筛选规则（和文档里的模板一致）
+# 默认筛选规则（三端与文档里的模板一致）
 $RegionAI   = '新加坡|狮城|台湾|日本|韩国|美国|加拿大|英国|德国|法国|荷兰|澳大利亚|Singapore|Taiwan|Japan|Korea|United States|USA|Canada|United Kingdom|Germany|France|Netherlands|Australia'
 $BlockAI    = '香港|澳门|中国|俄罗斯|伊朗|朝鲜|Hong Kong|HongKong|Macau|China|Russia'
 $InfoFilter = '剩余|到期|套餐|官网|客服|邮箱|重置|过期|支持AI|Traffic|Expire|Reset'
@@ -96,6 +104,105 @@ function YQ([string]$s) { return "'" + $s.Replace("'", "''") + "'" }
 function EscRe([string]$s) { return [regex]::Replace($s, '([\\^$.|?*+()\[\]{}])', '\$1') }
 function Read-Text([string]$p) { return [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) }
 function Write-Text([string]$p, [string]$t) { [System.IO.File]::WriteAllText($p, $t.Replace("`r`n", "`n"), $Utf8) }
+
+# ───────────── Clash Verge 进程与本地控制接口 ─────────────
+function Find-ClashExe {
+    $p = Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+    if ($p) { return $p.Path }
+    foreach ($cand in "$env:ProgramFiles\Clash Verge\clash-verge.exe", "$env:LOCALAPPDATA\Programs\Clash Verge\clash-verge.exe") {
+        if (Test-Path -LiteralPath $cand) { return $cand }
+    }
+    return $null
+}
+
+function Stop-ClashVerge {
+    $script:ClashExe = Find-ClashExe
+    Stop-Process -Name 'clash-verge' -Force -ErrorAction SilentlyContinue
+    for ($w = 0; $w -lt 20; $w++) {
+        if (-not (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue)) {
+            if (-not (Get-Process -Name 'clash-verge-service' -ErrorAction SilentlyContinue)) {
+                Stop-Process -Name 'verge-mihomo' -Force -ErrorAction SilentlyContinue
+            }
+            return $true
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Invoke-ReopenClash {
+    if (-not $script:ReopenClash) { return }
+    $script:ReopenClash = $false
+    $exe = if ($script:ClashExe) { $script:ClashExe } else { Find-ClashExe }
+    if ($exe -and (Test-Path -LiteralPath $exe)) {
+        try {
+            Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe -Parent) | Out-Null
+            Say '已重新打开 Clash Verge。' 'Green'
+            return
+        } catch {}
+    }
+    Say '没能重新打开 Clash Verge，请手动打开它。' 'Yellow'
+}
+
+function Invoke-MihomoPipeGet([string]$pipeName, [string]$path, [string]$authHeader) {
+    $client = New-Object System.IO.Pipes.NamedPipeClientStream('.', $pipeName, [System.IO.Pipes.PipeDirection]::InOut)
+    try {
+        $client.Connect(800)
+        $req = [System.Text.Encoding]::ASCII.GetBytes("GET $path HTTP/1.0`r`nHost: localhost`r`n${authHeader}`r`n")
+        $client.Write($req, 0, $req.Length)
+        $client.Flush()
+        $sr = New-Object System.IO.StreamReader($client, [System.Text.Encoding]::UTF8)
+        $resp = $sr.ReadToEnd()
+        if ($resp -match '^HTTP/1\.[01] 200\b') {
+            $parts = $resp -split "`r`n`r`n", 2
+            if ($parts.Count -eq 2) { return $parts[1] }
+        }
+    } catch {} finally {
+        $client.Dispose()
+    }
+    return $null
+}
+
+function Get-MihomoGroupNow([string]$group) {
+    $cfgFile = Join-Path $VergeDir 'config.yaml'
+    if (-not (Test-Path -LiteralPath $cfgFile)) { return '' }
+    $cfgText = Read-Text $cfgFile
+    $secret = if ($cfgText -match '(?m)^secret:\s*(.*)$') { $Matches[1].Trim().Trim("'").Trim('"') } else { '' }
+    $cfgPipe = if ($cfgText -match '(?m)^external-controller-pipe:\s*(.*)$') { $Matches[1].Trim().Trim("'").Trim('"') } else { '' }
+    $tcpCtrl = if ($cfgText -match '(?m)^external-controller:\s*(.*)$') { $Matches[1].Trim().Trim("'").Trim('"') } else { '' }
+
+    $allPipes = try { @([System.IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -match '\\verge-mihomo' } | ForEach-Object { $_ -replace '^\\\\\.\\pipe\\', '' }) } catch { @() }
+    $cands = New-Object System.Collections.Generic.List[string]
+    if ($cfgPipe) {
+        $rawPipe = $cfgPipe -replace '^\\\\\.\\pipe\\', ''
+        if ($rawPipe -match '-(?<h>[0-9a-f]{16,})$') {
+            $suffix = '-' + $Matches.h
+            foreach ($p in $allPipes) { if ($p.EndsWith($suffix) -and -not $cands.Contains($p)) { $cands.Add($p) } }
+        }
+        if ($allPipes -contains $rawPipe -and -not $cands.Contains($rawPipe)) { $cands.Add($rawPipe) }
+    }
+    if (-not $ClashDir) {
+        foreach ($p in $allPipes) { if (-not $cands.Contains($p)) { $cands.Add($p) } }
+    }
+
+    $encPath = '/proxies/' + [uri]::EscapeDataString($group)
+    $body = $null
+    foreach ($pn in $cands) {
+        if ($secret) { $body = Invoke-MihomoPipeGet $pn $encPath "Authorization: Bearer $secret`r`n" }
+        if (-not $body) { $body = Invoke-MihomoPipeGet $pn $encPath '' }
+        if ($body) { break }
+    }
+    if (-not $body -and $tcpCtrl -and -not $ClashDir) {
+        $ca = @('-sf', '-m', '2')
+        if ($secret) { $ca += @('-H', "Authorization: Bearer $secret") }
+        $raw = (curl.exe @ca "http://$tcpCtrl$encPath" 2>$null) -join "`n"
+        if ($raw) { $body = $raw }
+    }
+    if ($body) {
+        try { return [string](($body | ConvertFrom-Json).now) } catch {}
+    }
+    return ''
+}
 
 # 订阅列表：Clash Verge 的 profiles.yaml 里 type: remote 的条目
 function Get-Subscriptions {
@@ -292,15 +399,24 @@ function Invoke-Verify {
     $defIf = $null
     if ($de) { $defIf = if ($de.Default) { $de.Default } else { (Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $de.Clash } | Select-Object -First 1).Name } }
     $dualText = if (-not $de) { '否' } elseif ($de.Mode -eq 'all') { "all（开 TUN 时一切走 $($de.Clash)，关 TUN 走 $defIf）" } else { "split（代理走 $($de.Clash)，直连走 $defIf）" }
-    $curUid = (Select-String -LiteralPath (Join-Path $VergeDir 'profiles.yaml') -Pattern '^current:\s*(\S+)' | Select-Object -First 1).Matches[0].Groups[1].Value
+    $curMatch = Select-String -LiteralPath (Join-Path $VergeDir 'profiles.yaml') -Pattern '^current:\s*(\S+)' | Select-Object -First 1
+    $curUid = if ($curMatch) { $curMatch.Matches[0].Groups[1].Value } else { '' }
     $curSub = if ($curUid) { Get-Subscriptions | Where-Object { $_.Uid -eq $curUid } | Select-Object -First 1 } else { $null }
     $curText = if ($curSub -and $curSub.File -and (Test-Path "$VergeDir\profiles\$($curSub.File)")) { Read-Text "$VergeDir\profiles\$($curSub.File)" } else { '' }
     $isCombined = $curText.StartsWith($ProfileMarker)
     $isSafeDirect = $curText.StartsWith($SafeDirectMarker)
     Say ''
-    Say ("TUN：{0}；当前配置：{1}；双出口：{2}" -f $(if ($tunOn) { '开' } else { '关' }), $(if ($curSub -and $curSub.Name) { $curSub.Name } else { $curUid }), $dualText) 'Cyan'
+    Say ("TUN：{0}；当前配置：{1}；双出口：{2}" -f $(if ($tunOn) { '开' } else { '关' }), $(if ($curSub -and $curSub.Name) { $curSub.Name } elseif ($curUid) { $curUid } else { '未知' }), $dualText) 'Cyan'
     if (-not $isCombined -and -not $isSafeDirect) {
         Mark '失败' '当前启用的配置' ("当前是「{0}」，不是「组合配置」或「安全直连」，分流与防泄露规则未生效：请到订阅页启用「组合配置」" -f $(if ($curSub -and $curSub.Name) { $curSub.Name } else { $curUid }))
+    }
+    if (-not $isSafeDirect) {
+        $aiNow = Get-MihomoGroupNow 'AI'
+        if (-not $aiNow) { Mark '跳过' 'AI 组选的节点' '读不到：Clash 没在运行，或者当前配置不是「组合配置」' }
+        elseif ($aiNow -eq 'REJECT') { Mark '失败' 'AI 组选的节点' 'AI 组还停在「拒绝」：到 Clash Verge 的代理页给 AI 组选一个节点' }
+        else { Mark '信息' 'AI 组选的节点' $aiNow }
+        $otherNow = Get-MihomoGroupNow '其他'
+        if ($otherNow) { Mark '信息' '「其他」组选的节点' $otherNow }
     }
     if ($tunOn) {
         if ($isSafeDirect) {
@@ -413,9 +529,10 @@ function Invoke-Verify {
     Check-GeckoBrowser 'Zen Browser' @("$env:APPDATA\zen\Profiles")
     Say ''
     Say "通过 $script:ok 项，失败 $script:bad 项。失效保护需要手动测：AI 组临时选「拒绝」，claude.ai 应该打不开。" $(if ($script:bad) { 'Red' } else { 'Green' })
+    return ($script:bad -eq 0)
 }
 
-# ───────────── 共享配置片段（组合配置与安全直连同源复用，避免多处重复与漏改） ─────────────
+# ───────────── 共享配置片段与模板（由 build.sh 从 src/yaml/ 单一信源注入） ─────────────
 $SharedRulesAndDns = @{
     AiCore = @'
   ai-core:
@@ -450,7 +567,7 @@ $SharedRulesAndDns = @{
       - DOMAIN-SUFFIX,suno.ai
       - DOMAIN,sydney.bing.com
       - DOMAIN,edgeservices.bing.com
-      # 你自己要加进 AI 层的域名写在这里
+      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层，切「安全直连」时也会自动封死）
 '@
     AiExclude = @'
   ai-exclude:
@@ -476,6 +593,7 @@ $SharedRulesAndDns = @{
     FakeIpFilter = @'
   fake-ip-filter:
     # 只放必须拿到真实地址的域名；某个程序在 TUN 下出问题时，再把它的域名加到这里。
+    # 局域网和保留域名：这些名字本来就不该出局域网
     - '*.lan'
     - '*.local'
     - '*.localdomain'
@@ -484,6 +602,7 @@ $SharedRulesAndDns = @{
     - '*.test'
     - '*.example'
     - '*.invalid'
+    # 对时：对时程序会缓存地址，拿到假 IP 容易对时失败
     - '+.pool.ntp.org'
     - 'time.*.com'
     - 'time.*.gov'
@@ -508,6 +627,7 @@ $SharedRulesAndDns = @{
     - '*.time.edu.cn'
     - '*.ntp.org.cn'
     - 'time1.cloud.tencent.com'
+    # Windows / macOS / Linux / Firefox 联网与认证门户检测：拿到假 IP 会让系统误判「无 Internet」（物理网卡绑定探测不通 198.18.x.x）或反复弹认证页
     - '*.msftconnecttest.com'
     - '*.msftncsi.com'
     - 'captive.apple.com'
@@ -518,8 +638,10 @@ $SharedRulesAndDns = @{
     - 'ping.archlinux.org'
     - 'conncheck.opensuse.org'
     - 'detectportal.firefox.com'
+    # STUN：网页通话、P2P 穿透要用真实地址
     - 'stun.*.*'
     - 'stun.*.*.*'
+    # QQ 快捷登录：必须解析到 127.0.0.1
     - 'localhost.ptlogin2.qq.com'
 '@
     Sniffer = @'
@@ -545,7 +667,6 @@ sniffer:
 '@
 }
 
-# ───────────── 组合配置模板 ─────────────
 $Template = @'
 # 组合配置（由 Setup-ClashAI.ps1 生成）：订阅只当节点来源；三层 DNS / AI / 其他 各选各的节点。
 # 端口和 TUN 由 Clash Verge 的基础设置提供，这里不写。
@@ -561,12 +682,14 @@ profile:
 {{PROVIDERS}}
 proxy-groups:
   # AI 层：第一项是「拒绝」，没选过或选中的节点消失时直接断开，不会悄悄换出口。
+  # 只列支持 AI 的地区的节点；机场注明了哪些节点能用 AI 时，按机场的说明改 filter。
   - name: AI
     type: select
     proxies: [REJECT]
     use: {{USE}}
     filter: {{AI_FILTER}}
     exclude-filter: {{AI_EXCLUDE}}
+  # 其他层：其余所有需要代理的流量。
   - name: 其他
     type: select
     use: {{USE}}
@@ -586,8 +709,9 @@ proxy-groups:
     use: {{USE}}
 {{SPLIT_GROUP}}
 rule-providers:
+  # AI 本体与海外专属身份核验（KYC）：挂代理时走 AI 保证同出口 IP；切「安全直连」时直接 REJECT 防泄露。
 {{SHARED_AI_CORE}}
-  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保同出口 IP）；安全直连下放行直连不误伤日常网页。
+  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保证过盾/绑卡与 AI 页面同一出口 IP）；切「安全直连」时放行直连不误伤日常网站。
   ai-auth:
     type: inline
     behavior: classical
@@ -679,20 +803,29 @@ rule-providers:
     proxy: 其他
 
 rules:
+  # 境外与高风控服务（Google / AI / KYC / 必应 / 代理列表）禁掉 HTTP/3（QUIC），强制改用普通 HTTPS（配合下方 QUIC 嗅探，走国内 IP 的 Google QUIC 也会被拦下）；国内直连应用正常放行 QUIC。
+  # 注意：TUN 对 UDP 的 REJECT 不会回 ICMP 拒绝包，浏览器访问境外网站前仍建议顺手关掉 QUIC，避免首包等待回退。
   - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,google),(RULE-SET,ai-core),(RULE-SET,ai-auth),(GEOSITE,anthropic),(RULE-SET,ai-list),(GEOSITE,category-ai-!cn),(IP-CIDR,160.79.104.0/21,no-resolve),(IP-CIDR6,2607:6bc0::/32,no-resolve),(IP-ASN,399358,no-resolve),(DOMAIN-SUFFIX,bing.com),(RULE-SET,loyal-proxy)))),REJECT
+  # Google 整个走「其他」，包括 Gemini、AI Studio 和 Google 登录：Google 按账号判断地区，同一个账号的请求要从同一个出口出去；
+  # 上游还把 Google 一部分国内能连的域名放进了直连，会带着账号 Cookie 暴露真实 IP。所以「其他」层要选一个能正常用 Google 的节点。
   - GEOSITE,google,其他
+  # AI 层：自己写的 AI + KYC 清单与配套验证清单最先匹配，不依赖上游。
   - RULE-SET,ai-core,AI
   - RULE-SET,ai-auth,AI
   - GEOSITE,anthropic,AI
+  # 上游 AI 列表里收得太宽的项与模型仓库送去「其他」，其余进 AI 层（带内置 geosite 离线兜底，防首次启动规则集未下好时漏出）。
   - RULE-SET,ai-exclude,其他
   - RULE-SET,ai-list,AI
   - GEOSITE,category-ai-!cn,AI
+  # Anthropic 的 IP 段兜底：域名规则失效时的最后一道防线。
   - IP-CIDR,160.79.104.0/21,AI,no-resolve
   - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
   - IP-ASN,399358,AI,no-resolve
+  # 通用规则：Loyalsoldier（带内置 private 离线兜底）。
   - RULE-SET,loyal-private,{{DIRECT_TARGET}}
   - GEOSITE,private,{{DIRECT_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
+  # 挂代理时必应整个走「其他」，稳定使用国际版搜索，避免被国内 CDN 跳回特供版。
   - DOMAIN-SUFFIX,bing.com,其他
   - RULE-SET,loyal-proxy,其他
   - RULE-SET,loyal-direct,{{DIRECT_TARGET}}
@@ -700,6 +833,7 @@ rules:
   - GEOIP,private,{{DIRECT_TARGET}},no-resolve
   - RULE-SET,loyal-telegramcidr,其他,no-resolve
   - RULE-SET,loyal-cncidr,{{DIRECT_TARGET}}
+  # 其余未命中直连规则的未知境外 QUIC 一律拒绝，改走普通 HTTPS 进「其他」层。
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - MATCH,其他
 
@@ -710,33 +844,33 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
 {{SHARED_FAKE_IP_FILTER}}
+  # 只用来解析下面 DoH 地址里的域名（这里写的全是 IP，基本用不到）。
   default-nameserver: [223.5.5.5, 119.29.29.29]
+  # 固定例外：代理节点自身的地址，直连国内加密 DNS（阿里 + 腾讯）。
   proxy-server-nameserver: {{PROXY_DNS}}
+  # 直连网站的解析也按下面的 DNS 规则表走。
   direct-nameserver: {{DIRECT_DNS}}
   direct-nameserver-follow-policy: true
+  # DNS 规则表第 4 条：其余所有域名，经 DNS 层节点查境外 DoH。
   nameserver: ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
+  # DNS 规则表（从上往下匹配）
   nameserver-policy:
     'rule-set:ai-exclude': ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
+    # 1. AI 本体、KYC、配套登录验证 → AI 层节点
     'rule-set:ai-core': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-auth': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    # 2. 局域网、私有域名 → 系统或局域网 DNS（带国内加密 DNS 兜底，避免 macOS TUN 下 system 解析器空列表报错）
     'rule-set:loyal-private': [{{PRIVATE_DNS}}]
     'geosite:private': [{{PRIVATE_DNS}}]
+    # 3. 国内域名 → 国内加密 DNS 直连
     'rule-set:loyal-direct': {{DIRECT_DNS}}
 
 {{SHARED_SNIFFER}}
 '@
 
-$RuleSets = @(
-    @{ File = 'meta-ai-noncn.yaml'; Raw = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.yaml'; Cdn = 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml' }
-)
-foreach ($n in 'private', 'reject', 'proxy', 'direct', 'lancidr', 'cncidr', 'telegramcidr') {
-    $RuleSets += @{ File = "loyal-$n.yaml"; Raw = "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/$n.txt"; Cdn = "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/$n.txt" }
-}
-
-# ───────────── 安全直连模板（不挂代理时用，封死 AI / KYC / Google / Copilot，放行国内必应与日常基础设施） ─────────────
 $SafeTemplate = @'
 # 安全直连（由 Setup-ClashAI.ps1 生成）：不使用代理节点（例如离开校园网、热点关闭或不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
 # 高风控服务（AI 本体、海外 KYC、Google 全系、Copilot 接口）在 DNS 与连接两层直接 REJECT；普通必应搜索与验证码/Apple ID 正常直连。
@@ -750,9 +884,11 @@ profile:
   store-fake-ip: true
 
 {{SAFE_PROXIES}}proxy-groups:
-{{SAFE_GROUP}}  - name: 广告拦截
+{{SAFE_GROUP}}  # 广告开关：PASS = 关闭（继续往下匹配），REJECT = 开启。
+  - name: 广告拦截
     type: select
     proxies: {{AD_PROXIES}}
+  # 万一误切到「全局」模式时的兜底，日常请保持在「规则」模式。
   - name: GLOBAL
     type: select
     proxies: [{{SAFE_TARGET}}, REJECT]
@@ -790,6 +926,7 @@ rule-providers:
     interval: 86400{{SAFE_RULE_PROXY}}
 
 rules:
+  # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
   - GEOSITE,google,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
@@ -799,6 +936,7 @@ rules:
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
+  # 局域网、广告拦截与其余全部直连（含普通 cn.bing.com 搜索、Cloudflare 验证码、Apple ID 等；带内置 private 离线兜底）
   - RULE-SET,loyal-private,{{SAFE_TARGET}}
   - GEOSITE,private,{{SAFE_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
@@ -819,6 +957,7 @@ dns:
   nameserver: {{SAFE_DNS}}
   nameserver-policy:
     'rule-set:ai-exclude': {{SAFE_DNS}}
+    # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
     'geosite:google': 'rcode://refused'
     'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
@@ -830,12 +969,19 @@ dns:
 {{SHARED_SNIFFER}}
 '@
 
+$RuleSets = @(
+    @{ File = 'meta-ai-noncn.yaml'; Raw = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.yaml'; Cdn = 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml' }
+)
+foreach ($n in 'private', 'reject', 'proxy', 'direct', 'lancidr', 'cncidr', 'telegramcidr') {
+    $RuleSets += @{ File = "loyal-$n.yaml"; Raw = "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/$n.txt"; Cdn = "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/$n.txt" }
+}
+
 # ───────────── 主流程 ─────────────
 try {
     if (-not (Test-Path (Join-Path $VergeDir 'profiles.yaml'))) {
         throw "找不到 Clash Verge 的配置目录 $VergeDir。请先安装 Clash Verge Rev 并至少打开一次；用别的管理员账户运行也会这样。"
     }
-    if ($Verify) { Invoke-Verify; Pause-End; return }
+    if ($Verify) { $vOk = Invoke-Verify; Pause-End; if (-not $vOk) { exit 1 }; return }
     if ($UpdateNodes) { Invoke-UpdateNodes; Pause-End; return }
     if (-not $DryRun -and -not $SkipSystem -and -not (Test-Admin)) { throw '请用管理员 PowerShell 运行（改时区、对时、网卡设置需要管理员）；只想预览就加 -DryRun。' }
 
@@ -932,7 +1078,7 @@ try {
             $media = @($nics | ForEach-Object { [string]$_.PhysicalMediaType })
             $defWired = [Array]::IndexOf($media, '802.3') + 1; if ($defWired -lt 1) { $defWired = 1 }
             $defWifi = [Array]::IndexOf($media, 'Native 802.11') + 1; if ($defWifi -lt 1) { $defWifi = 2 }
-            if ($defWifi -eq $defWired) { $defWifi = if ($defWired -eq 1) { 2 } else { 1 } }   # 两块都是无线或都是有线时，默认值别指向同一块
+            if ($defWifi -eq $defWired) { $defWifi = if ($defWired -eq 1) { 2 } else { 1 } }
             $defRole = if ($DualExit -eq 'all') { '关 TUN 时一切走它' } else { '直连流量和关 TUN 时都走它' }
             $clashRole = if ($DualExit -eq 'all') { '开 TUN 时一切走它' } else { '代理流量（所有节点）走它' }
             if (-not $DefaultAdapter) { $DefaultAdapter = $nics[(Ask-Index "哪块网卡做「默认出口」（$defRole）？" $nics.Count "$defWired")].Name }
@@ -940,7 +1086,6 @@ try {
         }
         if (-not (Get-NetAdapter -Name $DefaultAdapter -ErrorAction SilentlyContinue) -or -not (Get-NetAdapter -Name $ClashAdapter -ErrorAction SilentlyContinue)) { throw "找不到网卡「$DefaultAdapter」或「$ClashAdapter」。" }
         if ($DefaultAdapter -eq $ClashAdapter) { throw '默认出口和 Clash 出口不能是同一块网卡。' }
-        # 局域网域名的 DNS：直连从哪块网卡出去，就用那边的 DNS
         $lanIf = if ($DualExit -eq 'all') { $ClashAdapter } else { $DefaultAdapter }
         if (-not $LanDns) {
             $found = @(Get-DnsClientServerAddress -InterfaceAlias $lanIf -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object ServerAddresses) | Select-Object -First 1
@@ -979,7 +1124,6 @@ try {
     $adProxies = if ($AdBlock -eq 'on') { '[REJECT, PASS]' } else { '[PASS, REJECT]' }
     if ($DualExit -eq 'split') {
         $splitProxies = "# 双出口 split：显式双网卡直连出口，供「直连」fallback 组使用。`nproxies:`n  - name: 直连-默认`n    type: direct`n    interface-name: $(YQ $DefaultAdapter)`n  - name: 直连-备用`n    type: direct`n    interface-name: $(YQ $ClashAdapter)`n`n"
-        # lazy: false + 纯 IP 探测地址：防止拔掉网线或校园网熄灯断外网时，因默认懒加载或域名解析依赖 #直连 自身而形成死锁
         $splitGroup = "  # 直连层：优先走默认出口，拔线或断外网后 15 秒内自动切到备用网卡，恢复后自动切回。`n  - name: 直连`n    type: fallback`n    lazy: false`n    proxies: [直连-默认, 直连-备用]`n    url: 'https://223.5.5.5/resolve?name=qq.com&type=A'`n    expected-status: 200`n    interval: 15`n"
         $directTarget = '直连'
         $proxyDns = "['https://223.5.5.5/dns-query#直连-备用', 'https://1.12.12.12/dns-query#直连-备用']"
@@ -1050,6 +1194,9 @@ try {
     }
     Remove-Item $checkFile, $safeCheckFile -ErrorAction SilentlyContinue
 
+    # 退出 Clash Verge 前先确认 config.yaml 的格式脚本认得，免得白关一次 Clash Verge
+    if ((Read-Text "$VergeDir\config.yaml") -match '(?m)^tun:[ \t]*\{[ \t]*[^}\s]') { throw 'config.yaml 里的 tun 是单行写法，脚本没法安全修改：先在 Clash Verge 的 TUN 设置里改一项再改回来（让它重新保存），然后重新运行。什么都没改。' }
+
     # 预放规则缓存（趁 Clash Verge 还开着、现有代理可用时先下载；缺哪个下哪个，下不到就等 Clash 启动后自己经代理下）
     New-Item -ItemType Directory -Force -Path "$VergeDir\ruleset" | Out-Null
     foreach ($r in $RuleSets) {
@@ -1064,14 +1211,23 @@ try {
         if ((Test-Path $dest) -and (Get-Item $dest).Length -gt 0) { Say '    已下载' } else { Say '    没下到，Clash 启动后会自己经代理下载' 'Yellow' }
     }
 
-    # 等 Clash Verge 退出（指定了别的配置目录时，改的不是正在运行的那份，不用等）
-    while (-not $ClashDir -and (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue)) {
-        if ($Yes) { throw 'Clash Verge 还在运行：请先从托盘图标退出它。' }
-        [void](Read-Host '请从托盘图标退出 Clash Verge，然后按回车')
+    # 退出（或等待退出）Clash Verge（指定了别的配置目录时，改的不是正在运行的那份，不用等）
+    if (-not $ClashDir -and (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue)) {
+        if ($RestartClash) {
+            Say '正在退出 Clash Verge…'
+            if (-not (Stop-ClashVerge)) { throw '退不出 Clash Verge：请从托盘图标手动退出后重新运行。什么都没改。' }
+            $script:ReopenClash = $true
+        } else {
+            while (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue) {
+                if ($Yes) { throw 'Clash Verge 还在运行：请先从托盘图标退出它，或者加 -RestartClash 让脚本来退出。什么都没改。' }
+                $ans = Ask '请从托盘图标退出 Clash Verge 然后按回车（输入 q 回车 = 让脚本来退出，改完再帮你打开）' ''
+                if ($ans.ToLower() -eq 'q') {
+                    if (-not (Stop-ClashVerge)) { throw '退不出 Clash Verge：请从托盘图标手动退出后重新运行。什么都没改。' }
+                    $script:ReopenClash = $true
+                }
+            }
+        }
     }
-
-    # 动手前先确认 config.yaml 的格式脚本认得，免得改到一半才失败
-    if ((Read-Text "$VergeDir\config.yaml") -match '(?m)^tun:[ \t]*\{[ \t]*[^}\s]') { throw 'config.yaml 里的 tun 是单行写法，脚本没法安全修改：先在 Clash Verge 的 TUN 设置里改一项再改回来（让它重新保存），然后重新运行。什么都没改。' }
 
     # 备份：放在 Clash Verge 配置目录里（profiles.yaml 含订阅链接，留在原来的位置，不散到别处）
     $backup = Join-Path $VergeDir ('setup-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -1155,7 +1311,6 @@ try {
     Set-TunKey $cfg 'auto-route' 'true'
     Set-TunKey $cfg 'strict-route' 'true'
     Set-TunList $cfg 'dns-hijack' @('any:53', 'tcp://any:53')
-    # split 模式下直连组与代理节点均已显式绑定各自的 interface-name，开启 auto-detect-interface 不会干扰双出口，且避免拔网线或切回原生订阅时被死网口锁死
     Set-TunKey $cfg 'auto-detect-interface' $(if ($DualExit -eq 'all') { 'false' } else { 'true' })
     Write-Text $cfgPath (($cfg -join "`n") + "`n")
 
@@ -1225,12 +1380,30 @@ try {
     if ($cur -ge 0) { $plines[$cur] = "current: $uid" } else { $plines.Insert(0, "current: $uid") }
     Write-Text $pPath (($plines -join "`n") + "`n")
 
+    if ($script:ReopenClash) {
+        Invoke-ReopenClash
+        if (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue) {
+            Say '  等 Clash Verge 加载组合配置…'
+            for ($w = 0; $w -lt 30; $w++) {
+                if (Get-MihomoGroupNow 'AI') { break }
+                Start-Sleep -Seconds 1
+            }
+        }
+    }
+
+    $tunDev = Select-String -LiteralPath $cfgPath -Pattern '^  device:\s*(\S+)' | Select-Object -First 1
+    $tunAdapterName = if ($tunDev) { $tunDev.Matches[0].Groups[1].Value } else { 'Mihomo' }
+    $tunNow = Get-NetAdapter -Name $tunAdapterName -ErrorAction SilentlyContinue
+
     Say ''
     Say '=== 配置完成，接下来请手动做三件事 ===' 'Green'
-    Say '  1. 打开 Clash Verge（会自动启用「组合配置」）。'
+    if (-not $ClashDir -and (Get-MihomoGroupNow 'AI')) { Say '  1. Clash Verge 已经在用「组合配置」。' }
+    elseif (-not $ClashDir -and (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue)) { Say '  1. Clash Verge 在运行：到「订阅」页确认「组合配置」是当前配置（没有的话点一下它）。' }
+    else { Say '  1. 打开 Clash Verge（会自动启用「组合配置」）。' }
     Say '  2. 马上到「代理」页，在 AI 组里选一个节点（AI 组默认是「拒绝」，不选的话 AI 服务都连不上）。'
     Say '     「其他」组也要选好：Google（包括 Gemini）都走它，选一个在支持 Gemini 的地区、能正常打开 Google 的节点。'
-    Say '  3. 回首页打开「虚拟网卡模式」（TUN；第一次会要求安装服务）。'
+    if (-not $ClashDir -and $tunNow -and $tunNow.Status -eq 'Up') { Say '  3. 确认首页的「虚拟网卡模式」（TUN）开着（现在是开的）。' }
+    else { Say '  3. 回首页打开「虚拟网卡模式」（TUN；第一次会要求安装服务）。' }
     Say '     不使用代理时，在托盘或「订阅」页点一下「安全直连」（保持「规则」模式与 TUN 开启，勿切首页的「直连」模式），即可直连上网并封死 AI / KYC / Google 防泄露。'
     Say '     日后在 Clash Verge 更新了机场订阅时，运行  powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -UpdateNodes  即可同步新节点。'
     Say "  然后运行  powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1 -Verify  检查。"
@@ -1238,11 +1411,13 @@ try {
     Say "  恢复原样：退出 Clash Verge，把 $backup 里的文件拷回 $VergeDir（网卡原来的跃点数和 IPv6 设置记在同目录的两个 json 里；恢复 IPv6 用 Enable-NetAdapterBinding -Name '网卡名' -ComponentID ms_tcpip6）。"
     Pause-End
 } catch {
+    Invoke-ReopenClash
     Say ''
     Say "出错：$($_.Exception.Message)" 'Red'
     Say ("位置：第 {0} 行  {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.InvocationInfo.Line.Trim()) 'DarkGray'
     Pause-End
     exit 1
 } finally {
+    Invoke-ReopenClash
     try { [Console]::OutputEncoding = $OldOutputEncoding } catch {}
 }

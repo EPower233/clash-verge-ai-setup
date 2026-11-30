@@ -8,19 +8,19 @@
 
 1. **导入订阅**：Clash Verge 订阅页 → New → Remote，粘贴链接。导入后不要启用，也别删。
 2. **运行脚本**：打开脚本文件（[Windows](Setup-ClashAI.ps1) / [macOS](setup-clash-ai-macos.sh) / [Linux](setup-clash-ai.sh)），点「Download raw file」下载，不要复制粘贴。运行前先通读一遍。运行时按提示选，不确定就直接回车。
-   - Windows：在脚本所在文件夹打开**管理员** PowerShell，运行
+   - Windows：在脚本所在文件夹打开**管理员** PowerShell，运行（加 `-RestartClash` 可让脚本自动退出并重开 Clash Verge）
 
      ```powershell
      powershell -ExecutionPolicy Bypass -File .\Setup-ClashAI.ps1
      ```
 
-   - macOS：打开「终端」，cd 到脚本所在文件夹，用普通用户运行（系统自带的 bash 就行），需要管理员的步骤脚本会自己调用 sudo。加 `--restart-clash`，脚本会自己退出 Clash Verge，改完再打开
+   - macOS：打开「终端」，cd 到脚本所在文件夹，用普通用户运行（系统自带的 bash 就行），需要管理员的步骤脚本会自己调用 sudo（加 `--restart-clash` 可让脚本自动退出并重开 Clash Verge）
 
      ```bash
      bash setup-clash-ai-macos.sh
      ```
 
-   - Linux：用普通用户运行，需要 root 的步骤脚本会自己调用 sudo
+   - Linux：用普通用户运行，需要 root 的步骤脚本会自己调用 sudo（加 `--restart-clash` 可让脚本自动退出并重开 Clash Verge）
 
      ```bash
      bash setup-clash-ai.sh
@@ -87,7 +87,7 @@ flowchart LR
 - `-SkipSystem` / `--skip-system`：只改 Clash，不动时区和网卡。
 - `-ClashDir` / `--clash-dir`：配置目录不在默认位置时用。
 - `--mihomo`（macOS、Linux）：检查配置用的内核不在默认位置（Linux 是 `/usr/bin`，macOS 是 Clash Verge.app 里）时用。
-- `--restart-clash`（仅 macOS）：由脚本退出 Clash Verge，改完再打开，不用自己去菜单栏退出。
+- `-RestartClash` / `--restart-clash`：由脚本自动退出 Clash Verge，改完配置后再重新打开（交互运行时也可以直接在提示处输入 `q` 回车）。
 
 **会改什么**：
 - Clash Verge 的 `config.yaml`：切到 `rule`（规则）模式，关 IPv6，TUN 开启自动路由、严格路由，DNS 劫持补齐 `any:53` 与 `tcp://any:53`（macOS 与 Linux 同时将 TUN 栈设为 `mixed`，Linux 固定设备名 `Mihomo`，Windows 自动修复非法 `stack` 值）。
@@ -237,7 +237,7 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
 | --- | --- |
 | TUN 关着时，AI 也会直连 | 用 AI 时一直开着 TUN；不想挂代理时切到「安全直连」配置并保持 TUN 开着 |
 | 机场更新了节点列表，「组合配置」里还是旧节点 | 先在 Clash Verge「订阅」页更新订阅，再运行脚本加 `-UpdateNodes`（Windows）或 `--update-nodes`（macOS / Linux）同步；若删除并重新导入过订阅（底层文件名已变），不带该参数完整重跑一次脚本即可 |
-| 换连了新的 Wi-Fi / 手机热点，或改用 USB 网络共享 | Linux NetworkManager 按连接档案存 IPv6，连上新网络后跑一次 `--verify` 确认没有公网 IPv6 绕过（或手动关掉新连接的 IPv6）；双出口下若换了网卡设备名（如无线热点改 USB 共享网络），重跑一次脚本更新绑定网卡 |
+| 换连了新的 Wi-Fi / 手机热点，或改用 USB 网络共享 | Linux 已安装 NetworkManager 钩子自动关闭新连物理网卡的 IPv6；Windows / macOS 若新接了从未配置过的物理网卡（如新插 USB 共享网络），跑一次 `-Verify` / `--verify` 确认无公网 IPv6 绕过（双出口若换了网卡设备名，重跑一次脚本更新绑定） |
 | 机场给节点改了名，选中的 AI 节点没了 | AI 层会退回「拒绝」，重新选一个；新名字不符合 `filter` 的话，顺手改 filter |
 | 换了 AI 节点 | 出口 IP 一变就是风控点，尽量别换；真要换，把时区也换成同一地区 |
 | 某个程序在 TUN 下连不上，或者登录、通话异常 | 它可能必须拿到真实 IP，把它的域名加进 `fake-ip-filter` |
@@ -247,6 +247,10 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
 | 无论切什么节点都很卡，或 Google 仍显示中国 / 当前城市 | 先跑一次 `--verify` / `-Verify` 重点看五项：① 物理网卡是否还留着公网 IPv6 / IPv6 默认路由 / IPv6 DNS（会绕过 IPv4 TUN 一边撞墙超时一边泄露真实城市）；② 浏览器是否关了 HTTP/3（QUIC）、安全 DNS（DoH）与 WebRTC；③ 系统时间是否准确（双系统切回常歪几小时导致 DoH 与节点握手失败）；④ macOS 的 TUN 栈是否为 `mixed`、系统 DNS 是否真的拿到 `198.18.x.x`；⑤ 看 Google 搜索页底部的来源小字：「根据你的设备」= 在 macOS 定位服务里关掉浏览器权限，「根据你的 IP 地址」= 排查 IPv6 / DNS / WebRTC 泄露，「根据你过去的活动记录」= 账号在手机等设备上留下的历史定位 |
 | 开着 TUN 时，有的局域网工具、Docker / Podman 容器网桥或其他 VPN 用不了 | `strict-route` 会拦截不经 Clash TUN 的转发连接，用它们时先关 TUN（或在 TUN 设置里按需加 `route-exclude-address`） |
 | Google 的大流量（YouTube、Chrome 和安卓更新）也走代理 | 这是为了不让 Google 看到真实 IP；在意流量的话，给「其他」层选一个能用 Google 的低倍率节点 |
+
+## 维护与构建
+
+根目录下的 [`Setup-ClashAI.ps1`](Setup-ClashAI.ps1)、[`setup-clash-ai.sh`](setup-clash-ai.sh)、[`setup-clash-ai-macos.sh`](setup-clash-ai-macos.sh)、[`Combined-Profile.template.yaml`](Combined-Profile.template.yaml) 与 [`Safe-Direct.template.yaml`](Safe-Direct.template.yaml) 均为开箱即用的零依赖单文件产物，由 [`src/`](src) 下的单一信源规则模板与公共脚本模块组装生成。修改 `src/` 后运行 `bash build.sh` 即可同步全部产物（运行 `bash build.sh --check` 校验同步状态、BOM/LF 编码与语法）。
 
 ## 规则来源
 

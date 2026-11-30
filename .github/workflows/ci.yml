@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check build sync, encoding (BOM/LF), Bash syntax & Bash 3.2 compatibility
+        run: bash build.sh --check
+
+      - name: Validate PowerShell AST
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/Setup-ClashAI.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+          }
+          Write-Host "PowerShell AST check passed (0 parse errors)."
+
+      - name: Install Mihomo & run dry-run + kernel validation
+        run: |
+          set -euo pipefail
+          MIHOMO_VER=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep -oE '"tag_name":[[:space:]]*"[^"]+"' | head -1 | cut -d'"' -f4)
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VER}/mihomo-linux-amd64-${MIHOMO_VER}.gz" | gunzip > /tmp/verge-mihomo
+          chmod +x /tmp/verge-mihomo
+
+          SANDBOX=$(mktemp -d)
+          mkdir -p "$SANDBOX/profiles" "$SANDBOX/ruleset"
+          for rs in meta-ai-noncn private reject proxy direct lancidr cncidr telegramcidr; do
+            printf "payload:\n  - '+.example.com'\n" > "$SANDBOX/ruleset/loyal-${rs}.yaml"
+          done
+          mv "$SANDBOX/ruleset/loyal-meta-ai-noncn.yaml" "$SANDBOX/ruleset/meta-ai-noncn.yaml"
+          for rs in lancidr cncidr telegramcidr; do
+            printf "payload:\n  - '198.51.100.0/24'\n" > "$SANDBOX/ruleset/loyal-${rs}.yaml"
+          done
+
+          for gf in country.mmdb geoip.metadb geosite.dat GeoLite2-ASN.mmdb; do
+            curl -fsSL "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/${gf}" -o "$SANDBOX/${gf}"
+          done
+          cp "$SANDBOX/country.mmdb" "$SANDBOX/Country.mmdb"
+          cp "$SANDBOX/GeoLite2-ASN.mmdb" "$SANDBOX/ASN.mmdb"
+
+          cat > "$SANDBOX/config.yaml" <<'EOF'
+          mode: rule
+          ipv6: false
+          tun:
+            enable: true
+            stack: mixed
+          EOF
+          cat > "$SANDBOX/verge.yaml" <<'EOF'
+          enable_dns_settings: false
+          enable_system_proxy: false
+          EOF
+          cat > "$SANDBOX/profiles.yaml" <<'EOF'
+          current: Rtest1
+          items:
+          - uid: Rtest1
+            type: remote
+            name: 测试机场
+            file: Rtest1.yaml
+          EOF
+          cat > "$SANDBOX/profiles/Rtest1.yaml" <<'EOF'
+          proxies:
+            - { name: 新加坡 GPT 01, type: ss, server: 198.51.100.10, port: 8388, cipher: aes-256-gcm, password: testpassword }
+            - { name: 日本 01, type: ss, server: 198.51.100.11, port: 8388, cipher: aes-256-gcm, password: testpassword }
+            - { name: 香港 01, type: ss, server: 198.51.100.12, port: 8388, cipher: aes-256-gcm, password: testpassword }
+          EOF
+
+          sed 's/^      # - { name: 示例节点/      - { name: 新加坡示例节点/' Combined-Profile.template.yaml > "$SANDBOX/Combined-Profile.test.yaml"
+          /tmp/verge-mihomo -t -d "$SANDBOX" -f "$SANDBOX/Combined-Profile.test.yaml"
+          /tmp/verge-mihomo -t -d "$SANDBOX" -f Safe-Direct.template.yaml
+
+          bash setup-clash-ai.sh --dry-run --clash-dir "$SANDBOX" --mihomo /tmp/verge-mihomo --subscriptions all --ai-keywords '' --timezone skip --adblock off --dual-exit no --yes
+          bash setup-clash-ai.sh --skip-system --clash-dir "$SANDBOX" --mihomo /tmp/verge-mihomo --subscriptions all --ai-keywords '' --timezone skip --adblock off --dual-exit no --yes
+          bash setup-clash-ai.sh --update-nodes --clash-dir "$SANDBOX" --mihomo /tmp/verge-mihomo
+          rm -rf "$SANDBOX"

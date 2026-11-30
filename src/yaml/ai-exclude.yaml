@@ -1,0 +1,19 @@
+  ai-exclude:
+    type: inline
+    behavior: domain
+    payload:
+      # 上游 AI 列表里收得太宽的：LivePerson（很多网站的客服插件）、Envato（素材站全站）
+      - '+.liveperson.net'
+      - '+.lpsnmedia.net'
+      - '+.envato.com'
+      - '+.envato-static.com'
+      - '+.envatousercontent.com'
+      - '+.themeforest.net'
+      # 模型权重与插件仓库（动辄数 GB 且不锁账号地区）：送去「其他」层免得烧掉高倍率 AI 节点流量，「安全直连」下也不封死
+      - '+.huggingface.co'
+      - '+.hf.co'
+      - '+.hf.space'
+      - '+.ollama.com'
+      - '+.comfy.org'
+      - '+.comfyci.org'
+      - '+.comfyregistry.org'

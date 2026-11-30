@@ -1,0 +1,93 @@
+{{BUILD_SAFE_HEADER}}
+
+mode: rule
+ipv6: false
+unified-delay: true
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+{{SAFE_PROXIES}}proxy-groups:
+{{SAFE_GROUP}}  # 广告开关：PASS = 关闭（继续往下匹配），REJECT = 开启。
+  - name: 广告拦截
+    type: select
+    proxies: {{AD_PROXIES}}
+  # 万一误切到「全局」模式时的兜底，日常请保持在「规则」模式。
+  - name: GLOBAL
+    type: select
+    proxies: [{{SAFE_TARGET}}, REJECT]
+
+rule-providers:
+{{SHARED_AI_CORE}}
+{{SHARED_AI_EXCLUDE}}
+  ai-list:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml'
+    path: ./ruleset/meta-ai-noncn.yaml
+    interval: 86400{{SAFE_RULE_PROXY}}
+  loyal-private:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/private.txt'
+    path: ./ruleset/loyal-private.yaml
+    interval: 86400{{SAFE_RULE_PROXY}}
+  loyal-reject:
+    type: http
+    behavior: domain
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt'
+    path: ./ruleset/loyal-reject.yaml
+    interval: 86400{{SAFE_RULE_PROXY}}
+  loyal-lancidr:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    url: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/lancidr.txt'
+    path: ./ruleset/loyal-lancidr.yaml
+    interval: 86400{{SAFE_RULE_PROXY}}
+
+rules:
+  # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
+  - GEOSITE,google,REJECT
+  - RULE-SET,ai-core,REJECT
+  - GEOSITE,anthropic,REJECT
+  - RULE-SET,ai-exclude,{{SAFE_TARGET}}
+  - RULE-SET,ai-list,REJECT
+  - GEOSITE,category-ai-!cn,REJECT
+  - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
+  - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
+  - IP-ASN,399358,REJECT,no-resolve
+  # 局域网、广告拦截与其余全部直连（含普通 cn.bing.com 搜索、Cloudflare 验证码、Apple ID 等；带内置 private 离线兜底）
+  - RULE-SET,loyal-private,{{SAFE_TARGET}}
+  - GEOSITE,private,{{SAFE_TARGET}}
+  - RULE-SET,loyal-reject,广告拦截
+  - RULE-SET,loyal-lancidr,{{SAFE_TARGET}},no-resolve
+  - GEOIP,private,{{SAFE_TARGET}},no-resolve
+  - MATCH,{{SAFE_TARGET}}
+
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+{{SHARED_FAKE_IP_FILTER}}
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  direct-nameserver: {{SAFE_DNS}}
+  direct-nameserver-follow-policy: true
+  nameserver: {{SAFE_DNS}}
+  nameserver-policy:
+    'rule-set:ai-exclude': {{SAFE_DNS}}
+    # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
+    'geosite:google': 'rcode://refused'
+    'rule-set:ai-core': 'rcode://refused'
+    'geosite:anthropic': 'rcode://refused'
+    'rule-set:ai-list': 'rcode://refused'
+    'geosite:category-ai-!cn': 'rcode://refused'
+    'rule-set:loyal-private': [{{SAFE_PRIVATE_DNS}}]
+    'geosite:private': [{{SAFE_PRIVATE_DNS}}]
+
+{{SHARED_SNIFFER}}

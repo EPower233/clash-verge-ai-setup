@@ -28,9 +28,17 @@
 
 if [ -z "${BASH_VERSION:-}" ]; then echo "请用 bash 运行：bash $0" >&2; exit 1; fi
 if [ "$(uname -s)" != Darwin ]; then echo '这是 macOS 版：Linux 用 setup-clash-ai.sh，Windows 用 Setup-ClashAI.ps1' >&2; exit 1; fi
+shopt -u patsub_replacement 2>/dev/null || true
 set -o pipefail
 # 节点名和关键词里有中文：终端是 C 语言环境时，[新台] 这类写法会按字节匹配，所以统一按 UTF-8 处理
 case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in *[Uu][Tt][Ff]-8|*[Uu][Tt][Ff]8) ;; *) export LC_ALL=en_US.UTF-8 ;; esac
+
+OS_KIND=macos
+SCRIPT_NAME=setup-clash-ai-macos.sh
+TRAY_NAME=菜单栏图标
+VERIFY_UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130 Safari/537.36'
+DEFAULT_VERGE_DIR="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+NTP_SERVER=ntp.aliyun.com
 
 # ───────────── 参数 ─────────────
 DRY_RUN=0 VERIFY=0 UPDATE_NODES=0 SKIP_SYSTEM=0 YES=0 RESTART_CLASH=0
@@ -51,7 +59,7 @@ while (( $# )); do
         --restart-clash) RESTART_CLASH=1 ;;
         -y|--yes) YES=1 ;;
         -h|--help) usage; exit 0 ;;
-        --subscriptions|--ai-keywords|--timezone|--adblock|--dual-exit|--default-if|--clash-if|--lan-dns|--clash-dir|--mihomo)
+        --subscriptions|--ai-keywords|--timezone|--adblock|--dual-exit|--default-if|--wired|--clash-if|--wifi|--lan-dns|--gateway|--clash-dir|--mihomo)
             if (( ! has_val )); then
                 (( $# >= 2 )) || { echo "参数 $opt 后面要跟一个值" >&2; exit 2; }
                 val=$2; shift
@@ -62,9 +70,9 @@ while (( $# )); do
                 --timezone) TIMEZONE=$val ;;
                 --adblock) ADBLOCK=$val ;;
                 --dual-exit) DUAL_EXIT=$val ;;
-                --default-if) DEFAULT_IF=$val ;;
-                --clash-if) CLASH_IF=$val ;;
-                --lan-dns) LAN_DNS=$val ;;
+                --default-if|--wired) DEFAULT_IF=$val ;;   # --wired / --wifi / --gateway 是兼容旧写法
+                --clash-if|--wifi) CLASH_IF=$val ;;
+                --lan-dns|--gateway) LAN_DNS=$val ;;
                 --clash-dir) CLASH_DIR=$val ;;
                 --mihomo) MIHOMO=$val ;;
             esac ;;
@@ -73,16 +81,16 @@ while (( $# )); do
     shift
 done
 [[ -z $ADBLOCK || $ADBLOCK == on || $ADBLOCK == off ]] || { echo '--adblock 只能是 on 或 off' >&2; exit 2; }
-[[ -z $DUAL_EXIT || $DUAL_EXIT =~ ^(no|all|split)$ ]] || { echo '--dual-exit 只能是 no、all 或 split' >&2; exit 2; }
+[[ -z $DUAL_EXIT || $DUAL_EXIT =~ ^(no|all|split|yes)$ ]] || { echo '--dual-exit 只能是 no、all 或 split' >&2; exit 2; }
+[[ $DUAL_EXIT == yes ]] && DUAL_EXIT=all
 
-VERGE_DIR=${CLASH_DIR:-$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev}
+VERGE_DIR=${CLASH_DIR:-$DEFAULT_VERGE_DIR}
 PROFILE_NAME='组合配置'
 PROFILE_MARKER='# 组合配置'
 SAFE_DIRECT_NAME='安全直连'
 SAFE_DIRECT_MARKER='# 安全直连'
-NTP_SERVER=ntp.aliyun.com
 
-# 默认筛选规则（和 Windows / Linux 版、文档里的模板一致）
+# 默认筛选规则（三端与模板一致）
 REGION_AI='新加坡|狮城|台湾|日本|韩国|美国|加拿大|英国|德国|法国|荷兰|澳大利亚|Singapore|Taiwan|Japan|Korea|United States|USA|Canada|United Kingdom|Germany|France|Netherlands|Australia'
 BLOCK_AI='香港|澳门|中国|俄罗斯|伊朗|朝鲜|Hong Kong|HongKong|Macau|China|Russia'
 INFO_FILTER='剩余|到期|套餐|官网|客服|邮箱|重置|过期|支持AI|Traffic|Expire|Reset'
@@ -90,14 +98,14 @@ INFO_FILTER='剩余|到期|套餐|官网|客服|邮箱|重置|过期|支持AI|Tr
 TZ_LABELS=(新加坡 台北 东京 首尔 美国西部 美国东部 伦敦 不改时区)
 TZ_IDS=(Asia/Singapore Asia/Taipei Asia/Tokyo Asia/Seoul America/Los_Angeles America/New_York Europe/London skip)
 
-# ───────────── 输出与提问 ─────────────
+# ───────────── 输出与提问（兼容 Bash 3.2+） ─────────────
 if [[ -t 1 ]]; then RED=$'\e[31m' GREEN=$'\e[32m' YELLOW=$'\e[33m' CYAN=$'\e[36m' OFF=$'\e[0m'
 else RED='' GREEN='' YELLOW='' CYAN='' OFF=''; fi
 say() { if [[ -n ${2:-} ]]; then printf '%s%s%s\n' "$2" "$1" "$OFF"; else printf '%s\n' "$1"; fi; }
 die() { say ''; say "出错：$1" "$RED"; exit 1; }
 trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
 unquote() { local s; s=$(trim "$1"); s=${s#\'}; s=${s%\'}; s=${s#\"}; s=${s%\"}; printf '%s' "$s"; }
-join_by() { local sep=$1 out=''; shift; (( $# )) || return 0; out=$1; shift; local x; for x in "$@"; do out+=$sep$x; done; printf '%s' "$out"; }
+join_by() { local sep=$1 out=''; shift; (( $# )) || return 0; out=$1; shift; local x; for x in "$@"; do out="${out}${sep}${x}"; done; printf '%s' "$out"; }
 count_lines() { grep -c ''; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
@@ -128,8 +136,12 @@ ask_index() {
     done
 }
 
-# 节点筛选和内核一样区分大小写；系统自带的 perl 的正则和内核的最接近，没有 perl 才退回 grep -E
-if perl -e 1 >/dev/null 2>&1; then
+# 节点筛选和内核一样区分大小写：优先 grep -P（Linux），次选 perl（macOS 自带），最后退回 grep -E
+if printf 'a\n' | grep -qP 'a' 2>/dev/null; then
+    re_keep() { grep -P -- "$1"; }
+    re_drop() { grep -v -P -- "$1"; }
+    test_regex() { local rc=0; grep -P -- "$1" </dev/null >/dev/null 2>&1 || rc=$?; (( rc != 2 )); }
+elif perl -e 1 >/dev/null 2>&1; then
     re_keep() { perl -CSDA -ne 'BEGIN { $re = shift @ARGV } print if /$re/' "$1"; }
     re_drop() { perl -CSDA -ne 'BEGIN { $re = shift @ARGV } print unless /$re/' "$1"; }
     test_regex() { perl -CSDA -e 'my $p = shift; exit(defined(eval { qr/$p/ }) ? 0 : 1)' "$1" 2>/dev/null; }
@@ -141,7 +153,7 @@ fi
 yq() { printf "'%s'" "${1//\'/\'\'}"; }
 esc_re() { printf '%s' "$1" | sed 's/[][\\^$.|?*+(){}]/\\&/g'; }
 
-# 按行读写文件（去掉 CR），读进 LINES，配合下面两个改键的函数用（bash 3.2 没有 nameref，所以用一个全局数组）
+# 按行读写文件（去掉 CR），读进全局数组 LINES，兼容无 nameref 的 Bash 3.2
 load_lines() { local l; LINES=(); while IFS= read -r l || [[ -n $l ]]; do LINES+=("${l%$'\r'}"); done < "$1"; }
 save_lines() { printf '%s\n' "${LINES[@]}" > "$1"; }
 set_top_key() {
@@ -252,111 +264,101 @@ replace_tok() {
     REPLY_STR="${out}${s}"
 }
 
-# ───────────── 网卡与网络服务 ─────────────
-# 物理网卡：networksetup 列出的硬件端口里系统里真有的那些（不含雷雳网桥），NIC_DEV / NIC_PORT 是同下标的两个数组
-list_nics() {
-    NIC_DEV=() NIC_PORT=()
-    local l d port=''
-    while IFS= read -r l; do
-        case $l in
-            'Hardware Port: '*) port=${l#Hardware Port: } ;;
-            'Device: '*)
-                d=${l#Device: }
-                [[ $d == bridge* ]] && continue
-                ifconfig "$d" >/dev/null 2>&1 || continue
-                NIC_DEV+=("$d") NIC_PORT+=("$port") ;;
-        esac
-    done < <(networksetup -listallhardwareports 2>/dev/null)
-}
-nic_status() { ifconfig "$1" 2>/dev/null | awk '$1 == "status:" { print $2; exit }'; }
-# 网卡收发的字节数：第 7 列是收，第 10 列是发（物理网卡那一行有 MAC 地址，列数是齐的）
-nic_bytes() { netstat -ibn -I "$1" 2>/dev/null | awk -v c="$2" '$3 ~ /^<Link/ { print $c; exit }'; }
-# 网卡对应的网络服务名（「网络」设置里显示的名字，比如 Wi-Fi）
-service_of() {
-    networksetup -listnetworkserviceorder 2>/dev/null | awk -v d="$1" '
-        /^\([0-9*]+\) / { s = $0; sub(/^\([0-9*]+\) /, "", s); sub(/^\*/, "", s) }
-        index($0, "Device: " d ")") { print s; exit }'
-}
-route_if() { route -n get "$1" 2>/dev/null | awk '$1 == "interface:" { print $2; exit }'; }
-service_ipv6_mode() { networksetup -getinfo "$1" 2>/dev/null | sed -n 's/^IPv6:[[:space:]]*//p' | head -1; }
-# 列出所有物理网卡对应的已启用网络服务（PHYS_SERVICES）和其中还没关 IPv6 的服务（V6_SERVICES）
-collect_ipv6_services() {
-    PHYS_SERVICES=() V6_SERVICES=()
-    local i s dup x m
-    list_nics
-    for i in "${!NIC_DEV[@]}"; do
-        s=$(service_of "${NIC_DEV[i]}")
-        [[ -n $s ]] || continue
-        [[ $(networksetup -getnetworkserviceenabled "$s" 2>/dev/null) == Enabled ]] || continue
-        dup=0; for x in "${PHYS_SERVICES[@]}"; do [[ $x == "$s" ]] && dup=1; done
-        (( dup )) && continue
-        PHYS_SERVICES+=("$s")
-        m=$(service_ipv6_mode "$s")
-        if [[ -n $m && $m != Off && $m != Link-local* ]]; then
-            V6_SERVICES+=("$s")
-        fi
-    done
-}
-# 网卡的 DNS：DHCP 给的 → 退而求其次用网关
-detect_dns() {
-    local d
-    d=$(ipconfig getoption "$1" domain_name_server 2>/dev/null)
-    [[ -n $d ]] || d=$(ipconfig getoption "$1" router 2>/dev/null)
-    printf '%s' "$d"
-}
-
-# 内核的控制接口：服务模式下是 /var/run 下面的 socket，否则是 config.yaml 里写的那个
+# 内核本地控制接口：兼容 Linux /run、macOS /var/run 服务模式 socket、sidecar Unix socket 与 TCP 控制器
 api() {
-    local sock secret
+    local sock secret cfg_sock tcp_ctrl
+    local -a socks=()
     secret=$(unquote "$(sed -n 's/^secret:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)")
-    for sock in "/var/run/clash-verge-service/users/$(id -u)/verge-mihomo.sock" "$(sed -n 's/^external-controller-unix:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)"; do
+    cfg_sock=$(unquote "$(sed -n 's/^external-controller-unix:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)")
+    if [[ -z $CLASH_DIR ]]; then
+        socks+=("/run/clash-verge-service/users/$(id -u)/verge-mihomo.sock" "/var/run/clash-verge-service/users/$(id -u)/verge-mihomo.sock")
+    fi
+    socks+=("$cfg_sock" "$VERGE_DIR/verge-mihomo.sock")
+    for sock in "${socks[@]}"; do
         [[ -n $sock && -S $sock ]] || continue
-        curl -sf -m 5 --unix-socket "$sock" -H "Authorization: Bearer $secret" "http://localhost$1" 2>/dev/null && return 0
+        if [[ -n $secret ]]; then
+            curl -sf -m 3 --unix-socket "$sock" -H "Authorization: Bearer $secret" "http://localhost$1" 2>/dev/null && return 0
+        fi
+        curl -sf -m 3 --unix-socket "$sock" "http://localhost$1" 2>/dev/null && return 0
     done
+    tcp_ctrl=$(unquote "$(sed -n 's/^external-controller:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)")
+    if [[ -n $tcp_ctrl && -z $CLASH_DIR ]]; then
+        if [[ -n $secret ]]; then
+            curl -sf -m 3 -H "Authorization: Bearer $secret" "http://${tcp_ctrl}$1" 2>/dev/null && return 0
+        fi
+        curl -sf -m 3 "http://${tcp_ctrl}$1" 2>/dev/null && return 0
+    fi
     return 1
 }
-group_now() { api "/proxies/$1" | perl -CO -MJSON::PP -0777 -e 'my $j = eval { decode_json(<STDIN>) } or exit 1; print $j->{now} // ""' 2>/dev/null; }
+group_now() {
+    local raw
+    raw=$(api "/proxies/$1") || return 0
+    # 优先用 perl（macOS 未装命令行工具时调 python3 会弹安装提示窗）
+    if perl -MJSON::PP -e 1 >/dev/null 2>&1; then
+        perl -CO -MJSON::PP -0777 -e 'my $j = eval { decode_json(<STDIN>) } or exit 1; print $j->{now} // ""' <<< "$raw" 2>/dev/null
+    elif [[ $OS_KIND != macos ]] && command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import json,sys; print(json.load(sys.stdin).get("now") or "", end="")' <<< "$raw" 2>/dev/null
+    fi
+}
 GROUP_OTHER='%E5%85%B6%E4%BB%96'   # 「其他」URL 编码后的样子
 
-# ───────────── 验证模式 ─────────────
-dns_a() { # 先问外部 DNS（被 Clash 接管时应拿到假 IP）；没有 dig 就用 nslookup
-    if command -v dig >/dev/null 2>&1; then dig +short +time=3 +tries=1 @223.5.5.5 "$1" A 2>/dev/null | grep -E '^[0-9.]+$' | head -1
-    else nslookup "$1" 223.5.5.5 2>/dev/null | awk '/^Address: /{print $2}' | grep -E '^[0-9.]+$' | head -1; fi
-}
-# split 双出口：分别下载 1 MB，看是哪块网卡在收（会经 Clash 出口用掉约 1 MB 流量）
-test_split_exit() {
-    local kind url range want other what w0 o0 got w o detail probe
-    for kind in proxy direct; do
-        if [[ $kind == proxy ]]; then url='https://speed.cloudflare.com/__down?bytes=1048576' range='' want=$1 other=$2 what="代理流量走 Clash 出口（$1）"
-        else url='https://mirrors.aliyun.com/ubuntu/ls-lR.gz' range='0-1048575' want=$2 other=$1 what="直连流量走默认出口（$2）"; fi
-        w0=$(nic_bytes "$want" 7); o0=$(nic_bytes "$other" 7)
-        got=$(curl -s -o /dev/null -m 30 ${range:+-r "$range"} -w '%{size_download}' "$url" 2>/dev/null); got=${got%%.*}; got=${got:-0}
-        w=$(( ${w0:+$(nic_bytes "$want" 7)} - ${w0:-0} )); o=$(( ${o0:+$(nic_bytes "$other" 7)} - ${o0:-0} ))
-        detail="$want 收到 $(( w / 1024 )) KB，$other 收到 $(( o / 1024 )) KB"
-        if (( got < 524288 )); then mark 跳过 "$what" "下载没成功（只下到 $(( got / 1024 )) KB）"
-        elif (( w * 10 >= got * 9 && o * 2 < got )); then mark 通过 "$what" "$detail"
-        elif [[ $kind == direct ]] && (( o * 10 >= got * 9 )); then
-            if [[ $(nic_status "$want") != active ]]; then
-                mark 通过 "默认出口（$want）未连接已自动切备用" "$detail（已正常改走 $other）"
-            else
-                probe=$(curl --interface "$want" -s -o /dev/null -m 4 -w '%{http_code}' 'https://223.5.5.5/resolve?name=qq.com&type=A' 2>/dev/null)
-                if [[ $probe != 200 ]]; then mark 通过 "默认出口（$want）断外网已自动切备用" "$detail（当前不通外网，已正常改走 $other）"
-                else mark 失败 "$what" "$detail"; fi
-            fi
-        else mark 失败 "$what" "$detail"; fi
+# 原地刷新已有「组合配置」中的内联订阅节点（不需要 sudo，也不用重答问题）
+update_nodes() {
+    read_subscriptions
+    local i existing=-1 first prof_path l cur_src='' in_payload=0 count=0 pl mihomo check out
+    local re_src='^    # setup-clash-ai source-file:[[:space:]]*([^[:space:]]+)'
+    local -a out_lines=()
+    for i in "${!SUB_UID[@]}"; do
+        [[ ${SUB_TYPE[i]} == local && -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]] || continue
+        first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
+        first=${first#$'\xef\xbb\xbf'}
+        if [[ $first == "$PROFILE_MARKER"* ]]; then existing=$i; break; fi
     done
+    (( existing >= 0 )) || die '还没有生成过「组合配置」：请先完整运行一次脚本。'
+    prof_path=$VERGE_DIR/profiles/${SUB_FILE[existing]}
+    while IFS= read -r l || [[ -n $l ]]; do
+        l=${l%$'\r'}
+        if (( in_payload )); then
+            [[ $l == '      '* ]] && continue
+            in_payload=0
+        fi
+        if [[ $l =~ $re_src ]]; then
+            cur_src=${BASH_REMATCH[1]}
+            out_lines+=("$l")
+        elif [[ -n $cur_src && $l == '    payload:' ]]; then
+            pl=$(proxies_payload "$cur_src")
+            [[ -n $pl ]] || die "订阅文件 $cur_src 不存在或没有节点：请先在 Clash Verge 订阅页更新订阅；若已删除或重新导入过订阅（底层文件名已变），请不带 --update-nodes 重新运行一次脚本。"
+            out_lines+=('    payload:' "$pl")
+            cur_src='' in_payload=1 count=$(( count + 1 ))
+        else
+            [[ $l != '    '* ]] && cur_src=''
+            out_lines+=("$l")
+        fi
+    done < "$prof_path"
+    (( count > 0 )) || die '当前「组合配置」还是旧版 type: file 格式，请完整重新运行一次脚本升级到内联格式。'
+    check=$(mktemp "${TMPDIR:-/tmp}/combined-profile-update.XXXXXX") || die '建不了临时文件。'
+    printf '%s\n' "${out_lines[@]}" > "$check"
+    mihomo=$(find_mihomo)
+    if [[ -n $mihomo ]]; then
+        out=$("$mihomo" -t -d "$VERGE_DIR" -f "$check" 2>&1)
+        [[ $out == *'test is successful'* ]] || { rm -f "$check"; die "刷新节点后内核检查未通过，未改动原文件："$'\n'"$out"; }
+    fi
+    printf '%s\n' "${out_lines[@]}" > "$prof_path" || { rm -f "$check"; die '写入更新后的组合配置失败。'; }
+    rm -f "$check"
+    say "已从 $count 个订阅文件同步最新节点到「组合配置」（${SUB_FILE[existing]}）。在 Clash Verge「订阅」页点一下重新激活即可生效。" "$GREEN"
 }
-verify() {
-    local ok=0 bad=0 c a d i n l tun_if mode='' clash_if='' def_if='' before=0 dev listen sent w gl v6 v6svc v6rt v6dns tun_stack now dual_text=否
-    mark() {
-        local color
-        case $1 in 通过) color=$GREEN; ok=$(( ok + 1 )) ;; 失败) color=$RED; bad=$(( bad + 1 )) ;; 跳过|提醒) color=$YELLOW ;; *) color=$CYAN ;; esac
-        say "[$1] $2  $3" "$color"
-    }
-    check_chromium_browser() {
-        local name=$1 state=$2 scheme=$3 res q d
-        [[ -f $state ]] || return 0
-        command -v perl >/dev/null 2>&1 || return 0
+
+# ───────────── 公共验证辅助函数 ─────────────
+VERIFY_OK=0 VERIFY_BAD=0
+mark() {
+    local color
+    case $1 in 通过) color=$GREEN; VERIFY_OK=$(( VERIFY_OK + 1 )) ;; 失败) color=$RED; VERIFY_BAD=$(( VERIFY_BAD + 1 )) ;; 跳过|提醒) color=$YELLOW ;; *) color=$CYAN ;; esac
+    say "[$1] $2  $3" "$color"
+}
+check_chromium_browser() {
+    local name=$1 state=$2 scheme=$3 res q d
+    [[ -f $state ]] || return 0
+    if perl -MJSON::PP -e 1 >/dev/null 2>&1; then
         res=$(perl -MJSON::PP -0777 -e '
             my $j = eval { decode_json(<STDIN>) } or exit 1;
             my $labs = $j->{browser}{enabled_labs_experiments} || [];
@@ -364,202 +366,129 @@ verify() {
             my $d = $j->{dns_over_https}{mode} // "automatic";
             print "$q $d\n";
         ' < "$state" 2>/dev/null) || return 0
-        q=${res%% *}; d=${res#* }
-        if [[ $q == off ]]; then mark 通过 "${name} 已关 HTTP/3（QUIC）" 'enable-quic = Disabled'
-        else mark 提醒 "${name} 还没关 HTTP/3（QUIC）" "TUN 会静默丢弃 UDP 443，不关会导致无论切什么节点都很卡：打开 ${scheme}://flags/#enable-quic 设为 Disabled 并重启浏览器"; fi
-        if [[ $d == off ]]; then mark 通过 "${name} 已关安全 DNS（DoH）" 'dns_over_https = off'
-        else mark 提醒 "${name} 还没关安全 DNS（DoH）" "当前模式为 ${d}，会绕过 Clash 的 Fake-IP：到浏览器设置关闭「使用安全 DNS」"; fi
-    }
-    check_gecko_browser() {
-        local name=$1 r pf pfile='' extfile ext_flat rtc_off=0
-        shift
-        local -a cands=()
-        for r in "$@"; do
-            [[ -d $r ]] || continue
-            for pf in "$r"/*/prefs.js; do [[ -f $pf ]] && cands+=("$pf"); done
-        done
-        (( ${#cands[@]} )) || return 0
-        pfile=$(ls -1t "${cands[@]}" 2>/dev/null | head -1)
-        [[ -n $pfile && -f $pfile ]] || return 0
-        extfile="${pfile%/prefs.js}/extension-settings.json"
-        ext_flat=$(tr -d '[:space:]' < "$extfile" 2>/dev/null || true)
-        if grep -Eq '^user_pref\("network\.http\.http3\.enable",[[:space:]]*false\);' "$pfile" 2>/dev/null; then
-            mark 通过 "${name} 已关 HTTP/3（QUIC）" 'network.http.http3.enable = false'
-        else
-            mark 提醒 "${name} 还没关 HTTP/3（QUIC）" 'TUN 会静默丢弃 UDP 443，不关会导致网页卡顿：about:config 把 network.http.http3.enable 设为 false'
-        fi
-        if grep -Eq '^user_pref\("network\.trr\.mode",[[:space:]]*5\);' "$pfile" 2>/dev/null; then
-            mark 通过 "${name} 已关安全 DNS（DoH）" 'network.trr.mode = 5'
-        else
-            mark 提醒 "${name} 未显式关闭安全 DNS（DoH）" '建议到设置 → 隐私与安全 →「基于 HTTPS 的 DNS」选「关闭」（或 about:config 设 network.trr.mode = 5）'
-        fi
-        if grep -Eq '^user_pref\("media\.peerconnection\.enabled",[[:space:]]*false\);' "$pfile" 2>/dev/null || [[ $ext_flat == *'"network.peerConnectionEnabled":'*'"value":false'* ]]; then
-            rtc_off=1
-        fi
-        if [[ $ext_flat == *'jid0-oFxt2GoakYukFl7Yp42Kq@jetpack'* ]] && (( ! rtc_off )); then
-            mark 提醒 "${name} 装有 WebRTC Control（TUN 下会失效）" 'TUN 无系统代理下它会回退放行 UDP 暴露国内 STUN 真实 IP：请卸载它，改设 media.peerconnection.enabled = false 或装 Disable WebRTC'
-        elif (( rtc_off )); then
-            mark 通过 "${name} 已关闭 WebRTC" 'media.peerconnection.enabled = false'
-        elif grep -Eq '^user_pref\("media\.peerconnection\.ice\.default_address_only",[[:space:]]*true\);' "$pfile" 2>/dev/null && grep -Eq '^user_pref\("media\.peerconnection\.ice\.no_host",[[:space:]]*true\);' "$pfile" 2>/dev/null; then
-            mark 通过 "${name} 已限制 WebRTC 网卡暴露" 'default_address_only + no_host（注意国内 STUN 仍可能走直连，高风控场景建议关 media.peerconnection.enabled）'
-        else
-            mark 提醒 "${name} 未关闭 WebRTC" '分流模式下网页可借国内 STUN 直连套出真实公网 IP：建议 about:config 设 media.peerconnection.enabled = false 或装 Disable WebRTC'
-        fi
-    }
-    check_clock_skew() {
-        local ts=$1 now diff re_num='^[0-9]+$'
-        ts=${ts%%.*}
-        [[ $ts =~ $re_num ]] || return 0
-        now=$(date +%s)
-        diff=$(( now > ts ? now - ts : ts - now ))
-        if (( diff > 60 )); then mark 失败 '系统时间准确' "本机与标准时间相差 ${diff} 秒，会导致加密 DNS（DoH）和代理节点握手失败，请检查自动对时"
-        else mark 通过 '系统时间准确' "误差 ${diff} 秒"; fi
-    }
-    trace() { curl -s -m 15 "$1" 2>/dev/null; }
-    kv() { sed -n "s/^$1=//p" <<< "$2" | head -1; }
-    # TUN 网卡：Clash 的 TUN 地址是 198.18.0.1（macOS 上叫 utunN，编号不固定，所以按地址找）
-    tun_if=$(ifconfig 2>/dev/null | awk '/^[a-z]/ { i = $1; sub(/:$/, "", i) } /inet 198\.18\.0\.1 / { print i; exit }')
-    # 双出口的设置记在全局扩展覆写配置的一行注释里
-    local merge=$VERGE_DIR/profiles/Merge.yaml re_de='^# setup-clash-ai dual-exit: mode=(all|split); clash=([^;]+); default=([^;]*)$'
-    if [[ -f $merge ]]; then
-        while IFS= read -r l || [[ -n $l ]]; do
-            l=${l%$'\r'}
-            [[ $l =~ $re_de ]] && { mode=${BASH_REMATCH[1]} clash_if=$(trim "${BASH_REMATCH[2]}") def_if=$(trim "${BASH_REMATCH[3]}"); break; }
-        done < "$merge"
-    fi
-    if [[ -n $mode && -z $def_if ]]; then
-        list_nics
-        for i in "${!NIC_DEV[@]}"; do
-            [[ ${NIC_DEV[i]} != "$clash_if" && $(nic_status "${NIC_DEV[i]}") == active ]] && { def_if=${NIC_DEV[i]}; break; }
-        done
-    fi
-    [[ $mode == all ]] && dual_text="all（开 TUN 时一切走 ${clash_if}，关 TUN 走 ${def_if}）"
-    [[ $mode == split ]] && dual_text="split（代理走 ${clash_if}，直连走 ${def_if}）"
-    local cur_uid='' cur_name='' combined_active=0 safe_active=0 first
-    cur_uid=$(trim "$(sed -n 's/^current:[[:space:]]*//p' "$VERGE_DIR/profiles.yaml" 2>/dev/null | head -1)")
-    if [[ -n $cur_uid ]]; then
-        read_subscriptions
-        for i in "${!SUB_UID[@]}"; do
-            if [[ ${SUB_UID[i]} == "$cur_uid" ]]; then
-                cur_name=${SUB_NAME[i]:-$cur_uid}
-                if [[ -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]]; then
-                    first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
-                    first=${first#$'\xef\xbb\xbf'}
-                    [[ $first == "$PROFILE_MARKER"* ]] && combined_active=1
-                    [[ $first == "$SAFE_DIRECT_MARKER"* ]] && safe_active=1
-                fi
-                break
-            fi
-        done
-    fi
-    say ''
-    say "TUN：$([[ -n $tun_if ]] && echo "开（${tun_if}）" || echo 关)；当前配置：${cur_name:-未知}；双出口：$dual_text" "$CYAN"
-    if (( ! combined_active && ! safe_active )); then
-        mark 失败 '当前启用的配置' "当前是「${cur_name:-$cur_uid}」，不是「组合配置」或「安全直连」，分流与防泄露规则未生效：请到订阅页启用「组合配置」"
-    fi
-    if (( ! safe_active )); then
-        # 各层选的节点（从内核的控制接口读）
-        now=$(group_now AI)
-        if [[ -z $now ]]; then mark 跳过 'AI 组选的节点' '读不到：Clash 没在运行，或者当前配置不是「组合配置」'
-        elif [[ $now == REJECT ]]; then mark 失败 'AI 组选的节点' 'AI 组还停在「拒绝」：到 Clash Verge 的代理页给 AI 组选一个节点'
-        else mark 信息 'AI 组选的节点' "$now"; fi
-        now=$(group_now "$GROUP_OTHER")
-        [[ -n $now ]] && mark 信息 '「其他」组选的节点' "$now"
-    fi
-    if [[ -n $tun_if ]]; then
-        if (( safe_active )); then
-            if [[ -z $(trace https://claude.ai/cdn-cgi/trace) ]]; then mark 通过 '安全直连已拦截 AI（claude.ai）' '连接已拒绝，未用真实 IP 发出'
-            else mark 失败 '安全直连未拦住 AI' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
-            if [[ -z $(curl -sI -m 8 https://withpersona.com/ 2>/dev/null) ]]; then mark 通过 '安全直连已拦截 KYC（withpersona.com）' '连接已拒绝，未用真实 IP 发出'
-            else mark 失败 '安全直连未拦住 KYC' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
-            if [[ -z $(curl -sI -m 8 https://www.google.com/generate_204 2>/dev/null) ]]; then mark 通过 '安全直连已拦截 Google' '连接已拒绝，未用真实 IP 发出'
-            else mark 失败 '安全直连未拦住 Google' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
-            c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
-            if [[ -n $c ]]; then mark 通过 '其余网站与国内必应正常直连' "$(trim "$c")"; else mark 失败 '其余网站正常直连' '没有响应'; fi
-        else
-            [[ $mode == all && -n $def_if ]] && before=$(nic_bytes "$def_if" 10)
-            c=$(trace https://claude.ai/cdn-cgi/trace)
-            if [[ -z $c ]]; then mark 失败 'Claude 走 AI 节点' '没有响应：AI 组是不是还停在「拒绝」？'
-            elif [[ $(kv loc "$c") =~ ^(CN|HK|MO|RU|IR|KP)$ ]]; then mark 失败 'Claude 走 AI 节点' "出口 $(kv ip "$c") 在 $(kv loc "$c")，这个地区不支持 AI"
-            else mark 通过 'Claude 走 AI 节点' "出口 $(kv ip "$c")，地区 $(kv loc "$c")"; fi
-            c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
-            if [[ -n $c ]]; then mark 信息 '其他网站的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是「其他」层所选节点）"; check_clock_skew "$(kv ts "$c")"; else mark 失败 '其他网站的出口' '没有响应'; fi
-            # Google 的请求全部走「其他」层，Google 按它认定的地区决定 Gemini 能不能用
-            gl=$(curl -s -m 15 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130 Safari/537.36' -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null | grep -oE '"GL":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
-            if [[ -z $gl ]]; then mark 跳过 'Google 认定的地区' '没取到（YouTube 没有响应）'
-            elif [[ $gl =~ ^(CN|HK|MO)$ ]]; then mark 失败 'Google 认定的地区' "Google 认为你在 ${gl}，Gemini 等 Google AI 可能用不了：给「其他」层换一个支持 AI 的地区的节点"
-            else mark 通过 'Google 认定的地区' "${gl}（Google 的请求都走「其他」层）"; fi
-            c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
-            if [[ -n $c ]]; then mark 信息 '国内网站直连' "$(trim "$c")"; else mark 失败 '国内网站直连' '没有响应'; fi
-            a=$(dns_a claude.ai)
-            if [[ $a == 198.18.* ]]; then mark 通过 'DNS 被 Clash 接管' "查询拿到假 IP $a"; else mark 失败 'DNS 被 Clash 接管' "拿到的是 ${a:-（没有结果）}"; fi
-            # 浏览器等程序用的是系统解析器，它发给系统 DNS 的查询也要被接管；用随机子域名，免得读到缓存
-            a=$(dscacheutil -q host -a name "verify-$RANDOM$RANDOM.claude.ai" 2>/dev/null | awk '$1 == "ip_address:" { print $2; exit }')
-            if [[ $a == 198.18.* ]]; then mark 通过 '系统 DNS 也被 Clash 接管' "系统解析拿到假 IP $a"
-            else mark 失败 '系统 DNS 也被 Clash 接管' "系统解析拿到的是 ${a:-（没有结果）}：系统 DNS 绕过了 Clash，查询会泄露、结果可能被污染。在 Clash Verge 里关掉再打开一次 TUN（它开 TUN 时会临时接管系统 DNS）"; fi
-            if command -v dig >/dev/null 2>&1; then
-                w=$(dig +short TXT whoami.ds.akahelp.net 2>/dev/null | tr -d '"' | grep '^ecs' | tr '\n' ' ')
-                if [[ -n $w ]]; then mark 信息 'Clash 自己的境外查询出口' "$w"; else mark 跳过 'Clash 自己的境外查询出口' '查询没有返回'; fi
-            else
-                mark 跳过 'Clash 自己的境外查询出口' '没有 dig'
-            fi
-            if [[ $mode == all && -n $def_if ]]; then
-                sent=$(( $(nic_bytes "$def_if" 10) - ${before:-0} ))
-                if (( sent < 65536 )); then mark 通过 "默认出口（${def_if}）基本不发数据" "测试期间只发出 $(( sent / 1024 )) KB"
-                else mark 失败 "默认出口（${def_if}）基本不发数据" "测试期间发出 $(( sent / 1024 )) KB"; fi
-            fi
-            if [[ $mode == split && -n $def_if ]]; then test_split_exit "$clash_if" "$def_if"; fi
-        fi
+    elif [[ $OS_KIND != macos ]] && command -v python3 >/dev/null 2>&1; then
+        res=$(python3 -c '
+import json, sys
+j = json.load(sys.stdin)
+labs = (j.get("browser") or {}).get("enabled_labs_experiments") or []
+q = "off" if "enable-quic@2" in labs else "on"
+d = (j.get("dns_over_https") or {}).get("mode") or "automatic"
+print(q, d)
+' < "$state" 2>/dev/null) || return 0
     else
-        mark 跳过 'Claude / DNS 相关检查' 'TUN 关着时这些请求会直连出去，所以不测；打开 TUN 后再运行一次 --verify'
-        c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
-        if [[ -n $c ]]; then mark 信息 'TUN 关时的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是本地网络）"; check_clock_skew "$(kv ts "$c")"; fi
-        if [[ -n $mode ]]; then
-            dev=$(route_if 1.1.1.1)
-            if [[ -n $dev ]] && { [[ -n $def_if && $dev == "$def_if" ]] || [[ -z $def_if && $dev != "$clash_if" ]]; }; then
-                mark 通过 "TUN 关时走默认出口（${def_if}）" "系统选 $dev"
-            else
-                mark 失败 "TUN 关时走默认出口（${def_if}）" "系统选 ${dev:-（没有路由）}"
-            fi
-        fi
+        return 0
     fi
-    # 组合配置只走 IPv4：物理网卡上有公网 IPv6、IPv6 默认路由或 IPv6 DNS 时，流量可能绕过 Clash 导致卡顿与真实 IP 泄露
-    v6='' v6rt='' v6dns=''
-    list_nics
-    for i in "${!NIC_DEV[@]}"; do
-        ifconfig "${NIC_DEV[i]}" 2>/dev/null | awk '$1 == "inet6" { print $2 }' | grep -qE '^[23]' && { v6=${NIC_DEV[i]}; break; }
+    q=${res%% *}; d=${res#* }
+    if [[ $q == off ]]; then mark 通过 "${name} 已关 HTTP/3（QUIC）" 'enable-quic = Disabled'
+    else mark 提醒 "${name} 还没关 HTTP/3（QUIC）" "TUN 会静默丢弃 UDP 443，不关会导致切任何节点都卡：打开 ${scheme}://flags/#enable-quic 设为 Disabled 并重启浏览器"; fi
+    if [[ $d == off ]]; then mark 通过 "${name} 已关安全 DNS（DoH）" 'dns_over_https = off'
+    else mark 提醒 "${name} 还没关安全 DNS（DoH）" "当前模式为 ${d}，会绕过 Clash 的 Fake-IP：到浏览器设置关闭「使用安全 DNS」"; fi
+}
+check_gecko_browser() {
+    local name=$1 r pf pfile='' extfile ext_flat rtc_off=0
+    shift
+    local -a cands=()
+    for r in "$@"; do
+        [[ -d $r ]] || continue
+        for pf in "$r"/*/prefs.js; do [[ -f $pf ]] && cands+=("$pf"); done
     done
-    v6rt=$(route -n get -inet6 2001:4860:4860::8888 2>/dev/null | awk '$1 == "interface:" { print $2; exit }')
-    [[ $v6rt == utun* ]] && v6rt=''
-    v6dns=$(scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\] : [0-9a-fA-F]*:/ { print $3 }' | grep -vE '^(::1|fe80:)' | head -1)
-    if [[ -n $v6 ]]; then
-        v6svc=$(service_of "$v6")
-        mark 失败 '没有绕过 Clash 的 IPv6' "$v6 有公网 IPv6，流量会绕过 Clash 导致卡顿与真实地区泄露。关掉它：sudo networksetup -setv6off '${v6svc:-网络服务名}'"
-    elif [[ -n $v6rt ]]; then
-        v6svc=$(service_of "$v6rt")
-        mark 失败 '没有绕过 Clash 的 IPv6' "存在经 $v6rt 出去的 IPv6 默认路由，可能绕过 Clash。关掉它：sudo networksetup -setv6off '${v6svc:-网络服务名}'"
-    elif [[ -n $v6dns ]]; then
-        mark 失败 '没有绕过 Clash 的 IPv6' "系统 DNS 里还有 IPv6 服务器（$v6dns），可能绕过 IPv4 TUN。请对当前网络服务执行：sudo networksetup -setv6off 'Wi-Fi'"
+    (( ${#cands[@]} )) || return 0
+    pfile=$(ls -1t "${cands[@]}" 2>/dev/null | head -1)
+    [[ -n $pfile && -f $pfile ]] || return 0
+    extfile="${pfile%/prefs.js}/extension-settings.json"
+    ext_flat=$(tr -d '[:space:]' < "$extfile" 2>/dev/null || true)
+    if grep -Eq '^user_pref\("network\.http\.http3\.enable",[[:space:]]*false\);' "$pfile" 2>/dev/null; then
+        mark 通过 "${name} 已关 HTTP/3（QUIC）" 'network.http.http3.enable = false'
     else
-        mark 通过 '没有绕过 Clash 的 IPv6' '无公网 IPv6、无 IPv6 默认路由、无 IPv6 DNS'
+        mark 提醒 "${name} 还没关 HTTP/3（QUIC）" 'TUN 会静默丢弃 UDP 443，不关会导致网页卡顿：about:config 把 network.http.http3.enable 设为 false'
     fi
-    listen=$(netstat -anv -p udp 2>/dev/null | awk '$4 ~ /[.:]1053$/ { print $4 }')
-    if [[ -z $listen ]]; then mark 跳过 'DNS 只监听本机' 'Clash 没在运行'
-    elif ! grep -vqE '^127\.0\.0\.1[.:]1053$' <<< "$listen"; then mark 通过 'DNS 只监听本机' '只有 127.0.0.1:1053'
-    else mark 失败 'DNS 只监听本机' "$(tr '\n' ' ' <<< "$listen")"; fi
-    # 检查 Clash 运行模式、macOS TUN 栈和 TCP 53 劫持
+    if grep -Eq '^user_pref\("network\.trr\.mode",[[:space:]]*5\);' "$pfile" 2>/dev/null; then
+        mark 通过 "${name} 已关安全 DNS（DoH）" 'network.trr.mode = 5'
+    else
+        mark 提醒 "${name} 未显式关闭安全 DNS（DoH）" '建议到设置 → 隐私与安全 →「基于 HTTPS 的 DNS」选「关闭」（或 about:config 设 network.trr.mode = 5）'
+    fi
+    if grep -Eq '^user_pref\("media\.peerconnection\.enabled",[[:space:]]*false\);' "$pfile" 2>/dev/null || [[ $ext_flat == *'"network.peerConnectionEnabled":'*'"value":false'* ]]; then
+        rtc_off=1
+    fi
+    if [[ $ext_flat == *'jid0-oFxt2GoakYukFl7Yp42Kq@jetpack'* ]] && (( ! rtc_off )); then
+        mark 提醒 "${name} 装有 WebRTC Control（TUN 下会失效）" 'TUN 无系统代理下它会回退放行 UDP 暴露国内 STUN 真实 IP：请卸载它，改设 media.peerconnection.enabled = false 或装 Disable WebRTC'
+    elif (( rtc_off )); then
+        mark 通过 "${name} 已关闭 WebRTC" 'media.peerconnection.enabled = false'
+    elif grep -Eq '^user_pref\("media\.peerconnection\.ice\.default_address_only",[[:space:]]*true\);' "$pfile" 2>/dev/null && grep -Eq '^user_pref\("media\.peerconnection\.ice\.no_host",[[:space:]]*true\);' "$pfile" 2>/dev/null; then
+        mark 通过 "${name} 已限制 WebRTC 网卡暴露" 'default_address_only + no_host（注意国内 STUN 仍可能走直连，高风控场景建议关 media.peerconnection.enabled）'
+    else
+        mark 提醒 "${name} 未关闭 WebRTC" '分流模式下网页可借国内 STUN 直连套出真实公网 IP：建议 about:config 设 media.peerconnection.enabled = false 或装 Disable WebRTC'
+    fi
+}
+check_clock_skew() {
+    local ts=$1 now diff re_num='^[0-9]+$'
+    ts=${ts%%.*}
+    [[ $ts =~ $re_num ]] || return 0
+    now=$(date +%s)
+    diff=$(( now > ts ? now - ts : ts - now ))
+    if (( diff > 60 )); then mark 失败 '系统时间准确' "本机与标准时间相差 ${diff} 秒，会导致加密 DNS（DoH）和代理节点握手失败，请检查自动对时"
+    else mark 通过 '系统时间准确' "误差 ${diff} 秒"; fi
+}
+trace() { curl -s -m 15 "$1" 2>/dev/null; }
+kv() { sed -n "s/^$1=//p" <<< "$2" | head -1; }
+
+read_dual_exit_merge() {
+    DE_MODE='' DE_CLASH='' DE_DEF=''
+    local merge=$VERGE_DIR/profiles/Merge.yaml l re_de='^# setup-clash-ai dual-exit: mode=(all|split); clash=([^;]+); default=([^;]*)$'
+    [[ -f $merge ]] || return 0
+    while IFS= read -r l || [[ -n $l ]]; do
+        l=${l%$'\r'}
+        [[ $l =~ $re_de ]] && { DE_MODE=${BASH_REMATCH[1]} DE_CLASH=$(trim "${BASH_REMATCH[2]}") DE_DEF=$(trim "${BASH_REMATCH[3]}"); return 0; }
+    done < "$merge"
+    DE_CLASH=$(trim "$(sed -n 's/^interface-name:[[:space:]]*//p' "$merge" | head -1)")
+    [[ -n $DE_CLASH ]] && DE_MODE=all
+}
+
+read_active_profile_state() {
+    CUR_UID='' CUR_NAME='' COMBINED_ACTIVE=0 SAFE_ACTIVE=0
+    local i first
+    CUR_UID=$(trim "$(sed -n 's/^current:[[:space:]]*//p' "$VERGE_DIR/profiles.yaml" 2>/dev/null | head -1)")
+    [[ -n $CUR_UID ]] || return 0
+    read_subscriptions
+    for i in "${!SUB_UID[@]}"; do
+        if [[ ${SUB_UID[i]} == "$CUR_UID" ]]; then
+            CUR_NAME=${SUB_NAME[i]:-$CUR_UID}
+            if [[ -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]]; then
+                first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
+                first=${first#$'\xef\xbb\xbf'}
+                [[ $first == "$PROFILE_MARKER"* ]] && COMBINED_ACTIVE=1
+                [[ $first == "$SAFE_DIRECT_MARKER"* ]] && SAFE_ACTIVE=1
+            fi
+            break
+        fi
+    done
+}
+
+check_active_groups() {
+    (( SAFE_ACTIVE )) && return 0
+    local now
+    now=$(group_now AI)
+    if [[ -z $now ]]; then mark 跳过 'AI 组选的节点' '读不到：Clash 没在运行，或者当前配置不是「组合配置」'
+    elif [[ $now == REJECT ]]; then mark 失败 'AI 组选的节点' 'AI 组还停在「拒绝」：到 Clash Verge 的代理页给 AI 组选一个节点'
+    else mark 信息 'AI 组选的节点' "$now"; fi
+    now=$(group_now "$GROUP_OTHER")
+    [[ -n $now ]] && mark 信息 '「其他」组选的节点' "$now"
+}
+
+verify_common_configs_and_env() {
+    local mode_arg=$1
     if [[ -f $VERGE_DIR/config.yaml ]]; then
-        local re_valid_stack='^(system|gvisor|mixed)$' mode_val
+        local re_valid_stack='^(system|gvisor|mixed)$' mode_val tun_stack
         mode_val=$(unquote "$(sed -n 's/^mode:[[:space:]]*//p' "$VERGE_DIR/config.yaml" 2>/dev/null | head -1)")
         if [[ $mode_val == direct ]]; then mark 失败 'Clash 运行模式' '当前处于「直连（direct）」模式，所有分流与防泄露规则均被跳过！请切回「规则（rule）」模式'
         elif [[ $mode_val == global ]]; then mark 提醒 'Clash 运行模式' '当前处于「全局（global）」模式，国内网站也会走代理；日常建议保持「规则（rule）」模式'
         elif [[ -n $mode_val ]]; then mark 通过 'Clash 运行模式' "${mode_val}（规则模式）"; fi
         tun_stack=$(unquote "$(awk '/^tun:/ { f=1; next } f && /^[^[:space:]]/ { f=0 } f && /^  stack:/ { sub(/^  stack:[[:space:]]*/, ""); print; exit }' "$VERGE_DIR/config.yaml" 2>/dev/null)")
         if [[ -n $tun_stack ]] && ! [[ $tun_stack =~ $re_valid_stack ]]; then
-            mark 失败 'macOS TUN 协议栈' "当前是 ${tun_stack}（非法值，会导致 TUN 启动失败），请重新运行脚本改为 mixed"
-        elif [[ $tun_stack == gvisor ]]; then
+            mark 失败 'TUN 协议栈合法' "当前是 ${tun_stack}（非法值，会导致 TUN 启动失败），请重新运行脚本改为 mixed"
+        elif [[ $OS_KIND == macos && $tun_stack == gvisor ]]; then
             mark 提醒 'macOS TUN 协议栈' '当前是 gvisor；macOS 上容易出现高延迟、休眠后断流或 UDP 自环，建议重新运行脚本改用 mixed'
-        elif [[ -n $tun_stack ]]; then
+        elif [[ $OS_KIND == macos && -n $tun_stack ]]; then
             mark 通过 'macOS TUN 协议栈' "$tun_stack"
         fi
         if grep -q 'tcp://any:53' "$VERGE_DIR/config.yaml" 2>/dev/null; then
@@ -567,7 +496,7 @@ verify() {
         else
             mark 提醒 'TUN DNS 劫持缺 TCP 53' 'config.yaml 缺少 tcp://any:53，重新运行脚本可补上'
         fi
-        if [[ $mode == all ]]; then
+        if [[ $mode_arg == all ]]; then
             if grep -Eq '^  auto-detect-interface:[[:space:]]*false([[:space:]]|$)' "$VERGE_DIR/config.yaml" 2>/dev/null; then
                 mark 通过 '双出口 all 已关闭自动探测出口' 'auto-detect-interface = false'
             else
@@ -583,45 +512,15 @@ verify() {
             mark 提醒 'Clash Verge 系统代理开关' '当前开着系统代理，纯 TUN 模式下建议关闭系统代理'
         fi
     fi
-    if [[ -n $mode && -n $def_if && -n $clash_if ]]; then
-        local ord_res
-        ord_res=$(networksetup -listnetworkserviceorder 2>/dev/null | awk -v d="$def_if" -v c="$clash_if" '
-            index($0, "Device: " d ")") { dp = NR }
-            index($0, "Device: " c ")") { cp = NR }
-            END { if (dp > 0 && cp > 0 && dp >= cp) print "bad" }')
-        if [[ $ord_res == bad ]]; then
-            mark 提醒 '双出口网络服务顺序' "${def_if} 未排在 ${clash_if} 之前，关 TUN 时可能走错出口，重新运行脚本可修复"
-        fi
-    fi
-    if scutil --proxy 2>/dev/null | awk '/HTTPEnable : 1|HTTPSEnable : 1|SOCKSEnable : 1/{f=1} END{exit !f}'; then
-        mark 提醒 'macOS 系统代理残留' '系统网络设置里仍开着 HTTP/HTTPS/SOCKS 代理，纯 TUN 模式下建议关掉，防残留旧端口断网'
-    fi
     local ev ev_val env_px=''
     for ev in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do
         eval "ev_val=\${$ev:-}"
         [[ -n $ev_val ]] && env_px="${env_px}${env_px:+；}${ev}=${ev_val}"
     done
     [[ -n $env_px ]] && mark 提醒 '环境变量代理残留' "检测到 ${env_px}，纯 TUN 模式下可能导致命令行或客户端连不上旧端口"
-    # 检查已安装的浏览器是否关了 QUIC、DoH 和 WebRTC（不关会导致全节点卡顿或绕过分流）
-    check_chromium_browser Chrome "$HOME/Library/Application Support/Google/Chrome/Local State" chrome
-    check_chromium_browser Edge "$HOME/Library/Application Support/Microsoft Edge/Local State" edge
-    check_chromium_browser Brave "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Local State" brave
-    check_gecko_browser Firefox "$HOME/Library/Application Support/Firefox/Profiles"
-    check_gecko_browser 'Zen Browser' "$HOME/Library/Application Support/zen/Profiles"
-    # macOS 会按位置自动改时区，开着的话之前设好的时区会被改回去
-    if [[ $(defaults read /Library/Preferences/com.apple.timezone.auto Active 2>/dev/null) == 1 ]]; then
-        mark 失败 '时区不会被自动改掉' "「根据位置自动设置时区」开着，现在是 $(current_timezone)。关掉它：sudo defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false"
-    else
-        mark 通过 '时区不会被自动改掉' "现在是 $(current_timezone)，没开「根据位置自动设置时区」"
-    fi
-    say ''
-    say "通过 $ok 项，失败 $bad 项。失效保护需要手动测：AI 组临时选「拒绝」，claude.ai 应该打不开。" "$( (( bad )) && echo "$RED" || echo "$GREEN")"
-    say '提示：若 Google 搜索仍显示真实城市，看页面底部来源小字：「根据你的设备」= 在「系统设置 → 隐私与安全性 → 定位服务」关掉浏览器的定位权限（防 Wi-Fi 周边定位）；用 Safari 时请关掉 iCloud 专用代理和 HTTP/3。' "$CYAN"
-    (( bad == 0 ))
 }
 
-# ───────────── 共享配置片段（组合配置与安全直连同源复用，避免多处重复与漏改） ─────────────
-# bash 3.2 解析 $(cat <<'YAML' …) 时会被模板里的括号和引号搞乱，所以统一用 read 读 here-doc
+# ───────────── 共享配置片段与模板（由 build.sh 从 src/yaml/ 单一信源注入） ─────────────
 IFS= read -r -d '' SHARED_AI_CORE <<'YAML' || true
   ai-core:
     type: inline
@@ -655,7 +554,7 @@ IFS= read -r -d '' SHARED_AI_CORE <<'YAML' || true
       - DOMAIN-SUFFIX,suno.ai
       - DOMAIN,sydney.bing.com
       - DOMAIN,edgeservices.bing.com
-      # 你自己要加进 AI 层的域名写在这里
+      # 你自己要加进 AI 层的域名写在这里（DNS 也会自动跟着走 AI 层，切「安全直连」时也会自动封死）
 YAML
 SHARED_AI_CORE=${SHARED_AI_CORE%$'\n'}
 
@@ -685,6 +584,7 @@ SHARED_AI_EXCLUDE=${SHARED_AI_EXCLUDE%$'\n'}
 IFS= read -r -d '' SHARED_FAKE_IP_FILTER <<'YAML' || true
   fake-ip-filter:
     # 只放必须拿到真实地址的域名；某个程序在 TUN 下出问题时，再把它的域名加到这里。
+    # 局域网和保留域名：这些名字本来就不该出局域网
     - '*.lan'
     - '*.local'
     - '*.localdomain'
@@ -693,6 +593,7 @@ IFS= read -r -d '' SHARED_FAKE_IP_FILTER <<'YAML' || true
     - '*.test'
     - '*.example'
     - '*.invalid'
+    # 对时：对时程序会缓存地址，拿到假 IP 容易对时失败
     - '+.pool.ntp.org'
     - 'time.*.com'
     - 'time.*.gov'
@@ -717,6 +618,7 @@ IFS= read -r -d '' SHARED_FAKE_IP_FILTER <<'YAML' || true
     - '*.time.edu.cn'
     - '*.ntp.org.cn'
     - 'time1.cloud.tencent.com'
+    # Windows / macOS / Linux / Firefox 联网与认证门户检测：拿到假 IP 会让系统误判「无 Internet」（物理网卡绑定探测不通 198.18.x.x）或反复弹认证页
     - '*.msftconnecttest.com'
     - '*.msftncsi.com'
     - 'captive.apple.com'
@@ -727,8 +629,10 @@ IFS= read -r -d '' SHARED_FAKE_IP_FILTER <<'YAML' || true
     - 'ping.archlinux.org'
     - 'conncheck.opensuse.org'
     - 'detectportal.firefox.com'
+    # STUN：网页通话、P2P 穿透要用真实地址
     - 'stun.*.*'
     - 'stun.*.*.*'
+    # QQ 快捷登录：必须解析到 127.0.0.1
     - 'localhost.ptlogin2.qq.com'
 YAML
 SHARED_FAKE_IP_FILTER=${SHARED_FAKE_IP_FILTER%$'\n'}
@@ -763,7 +667,6 @@ expand_shared() {
     replace_tok "$REPLY_STR" '{{SHARED_SNIFFER}}' "$SHARED_SNIFFER"
 }
 
-# ───────────── 组合配置模板（和 Windows / Linux 版逐行一致，只有第一行注释不同） ─────────────
 IFS= read -r -d '' TEMPLATE <<'YAML' || true
 # 组合配置（由 setup-clash-ai-macos.sh 生成）：订阅只当节点来源；三层 DNS / AI / 其他 各选各的节点。
 # 端口和 TUN 由 Clash Verge 的基础设置提供，这里不写。
@@ -779,12 +682,14 @@ profile:
 {{PROVIDERS}}
 proxy-groups:
   # AI 层：第一项是「拒绝」，没选过或选中的节点消失时直接断开，不会悄悄换出口。
+  # 只列支持 AI 的地区的节点；机场注明了哪些节点能用 AI 时，按机场的说明改 filter。
   - name: AI
     type: select
     proxies: [REJECT]
     use: {{USE}}
     filter: {{AI_FILTER}}
     exclude-filter: {{AI_EXCLUDE}}
+  # 其他层：其余所有需要代理的流量。
   - name: 其他
     type: select
     use: {{USE}}
@@ -804,8 +709,9 @@ proxy-groups:
     use: {{USE}}
 {{SPLIT_GROUP}}
 rule-providers:
+  # AI 本体与海外专属身份核验（KYC）：挂代理时走 AI 保证同出口 IP；切「安全直连」时直接 REJECT 防泄露。
 {{SHARED_AI_CORE}}
-  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保同出口 IP）；安全直连下放行直连不误伤日常网页。
+  # 通用验证码、Apple 登录、Stripe 支付与前端遥测：挂代理时跟着 AI 走（保证过盾/绑卡与 AI 页面同一出口 IP）；切「安全直连」时放行直连不误伤日常网站。
   ai-auth:
     type: inline
     behavior: classical
@@ -897,20 +803,29 @@ rule-providers:
     proxy: 其他
 
 rules:
+  # 境外与高风控服务（Google / AI / KYC / 必应 / 代理列表）禁掉 HTTP/3（QUIC），强制改用普通 HTTPS（配合下方 QUIC 嗅探，走国内 IP 的 Google QUIC 也会被拦下）；国内直连应用正常放行 QUIC。
+  # 注意：TUN 对 UDP 的 REJECT 不会回 ICMP 拒绝包，浏览器访问境外网站前仍建议顺手关掉 QUIC，避免首包等待回退。
   - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,google),(RULE-SET,ai-core),(RULE-SET,ai-auth),(GEOSITE,anthropic),(RULE-SET,ai-list),(GEOSITE,category-ai-!cn),(IP-CIDR,160.79.104.0/21,no-resolve),(IP-CIDR6,2607:6bc0::/32,no-resolve),(IP-ASN,399358,no-resolve),(DOMAIN-SUFFIX,bing.com),(RULE-SET,loyal-proxy)))),REJECT
+  # Google 整个走「其他」，包括 Gemini、AI Studio 和 Google 登录：Google 按账号判断地区，同一个账号的请求要从同一个出口出去；
+  # 上游还把 Google 一部分国内能连的域名放进了直连，会带着账号 Cookie 暴露真实 IP。所以「其他」层要选一个能正常用 Google 的节点。
   - GEOSITE,google,其他
+  # AI 层：自己写的 AI + KYC 清单与配套验证清单最先匹配，不依赖上游。
   - RULE-SET,ai-core,AI
   - RULE-SET,ai-auth,AI
   - GEOSITE,anthropic,AI
+  # 上游 AI 列表里收得太宽的项与模型仓库送去「其他」，其余进 AI 层（带内置 geosite 离线兜底，防首次启动规则集未下好时漏出）。
   - RULE-SET,ai-exclude,其他
   - RULE-SET,ai-list,AI
   - GEOSITE,category-ai-!cn,AI
+  # Anthropic 的 IP 段兜底：域名规则失效时的最后一道防线。
   - IP-CIDR,160.79.104.0/21,AI,no-resolve
   - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
   - IP-ASN,399358,AI,no-resolve
+  # 通用规则：Loyalsoldier（带内置 private 离线兜底）。
   - RULE-SET,loyal-private,{{DIRECT_TARGET}}
   - GEOSITE,private,{{DIRECT_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
+  # 挂代理时必应整个走「其他」，稳定使用国际版搜索，避免被国内 CDN 跳回特供版。
   - DOMAIN-SUFFIX,bing.com,其他
   - RULE-SET,loyal-proxy,其他
   - RULE-SET,loyal-direct,{{DIRECT_TARGET}}
@@ -918,6 +833,7 @@ rules:
   - GEOIP,private,{{DIRECT_TARGET}},no-resolve
   - RULE-SET,loyal-telegramcidr,其他,no-resolve
   - RULE-SET,loyal-cncidr,{{DIRECT_TARGET}}
+  # 其余未命中直连规则的未知境外 QUIC 一律拒绝，改走普通 HTTPS 进「其他」层。
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - MATCH,其他
 
@@ -928,36 +844,34 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
 {{SHARED_FAKE_IP_FILTER}}
+  # 只用来解析下面 DoH 地址里的域名（这里写的全是 IP，基本用不到）。
   default-nameserver: [223.5.5.5, 119.29.29.29]
+  # 固定例外：代理节点自身的地址，直连国内加密 DNS（阿里 + 腾讯）。
   proxy-server-nameserver: {{PROXY_DNS}}
+  # 直连网站的解析也按下面的 DNS 规则表走。
   direct-nameserver: {{DIRECT_DNS}}
   direct-nameserver-follow-policy: true
+  # DNS 规则表第 4 条：其余所有域名，经 DNS 层节点查境外 DoH。
   nameserver: ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
+  # DNS 规则表（从上往下匹配）
   nameserver-policy:
     'rule-set:ai-exclude': ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
+    # 1. AI 本体、KYC、配套登录验证 → AI 层节点
     'rule-set:ai-core': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-auth': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-list': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:category-ai-!cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    # 2. 局域网、私有域名 → 系统或局域网 DNS（带国内加密 DNS 兜底，避免 macOS TUN 下 system 解析器空列表报错）
     'rule-set:loyal-private': [{{PRIVATE_DNS}}]
     'geosite:private': [{{PRIVATE_DNS}}]
+    # 3. 国内域名 → 国内加密 DNS 直连
     'rule-set:loyal-direct': {{DIRECT_DNS}}
 
 {{SHARED_SNIFFER}}
 YAML
 TEMPLATE=${TEMPLATE%$'\n'}
 
-RULE_FILES=(meta-ai-noncn.yaml)
-RULE_RAW=('https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.yaml')
-RULE_CDN=('https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml')
-for n in private reject proxy direct lancidr cncidr telegramcidr; do
-    RULE_FILES+=("loyal-$n.yaml")
-    RULE_RAW+=("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/$n.txt")
-    RULE_CDN+=("https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/$n.txt")
-done
-
-# ───────────── 安全直连模板（不挂代理时用，封死 AI / KYC / Google / Copilot，放行国内必应与日常基础设施） ─────────────
 IFS= read -r -d '' SAFE_TEMPLATE <<'YAML' || true
 # 安全直连（由 setup-clash-ai-macos.sh 生成）：不使用代理节点（例如离开校园网、热点关闭或不想耗代理流量时用），必须保持「规则」模式并开着 TUN。
 # 高风控服务（AI 本体、海外 KYC、Google 全系、Copilot 接口）在 DNS 与连接两层直接 REJECT；普通必应搜索与验证码/Apple ID 正常直连。
@@ -971,9 +885,11 @@ profile:
   store-fake-ip: true
 
 {{SAFE_PROXIES}}proxy-groups:
-{{SAFE_GROUP}}  - name: 广告拦截
+{{SAFE_GROUP}}  # 广告开关：PASS = 关闭（继续往下匹配），REJECT = 开启。
+  - name: 广告拦截
     type: select
     proxies: {{AD_PROXIES}}
+  # 万一误切到「全局」模式时的兜底，日常请保持在「规则」模式。
   - name: GLOBAL
     type: select
     proxies: [{{SAFE_TARGET}}, REJECT]
@@ -1011,6 +927,7 @@ rule-providers:
     interval: 86400{{SAFE_RULE_PROXY}}
 
 rules:
+  # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
   - GEOSITE,google,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
@@ -1020,6 +937,7 @@ rules:
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
+  # 局域网、广告拦截与其余全部直连（含普通 cn.bing.com 搜索、Cloudflare 验证码、Apple ID 等；带内置 private 离线兜底）
   - RULE-SET,loyal-private,{{SAFE_TARGET}}
   - GEOSITE,private,{{SAFE_TARGET}}
   - RULE-SET,loyal-reject,广告拦截
@@ -1040,6 +958,7 @@ dns:
   nameserver: {{SAFE_DNS}}
   nameserver-policy:
     'rule-set:ai-exclude': {{SAFE_DNS}}
+    # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
     'geosite:google': 'rcode://refused'
     'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
@@ -1052,162 +971,17 @@ dns:
 YAML
 SAFE_TEMPLATE=${SAFE_TEMPLATE%$'\n'}
 
-# ───────────── 系统设置（需要管理员） ─────────────
-current_timezone() { readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##'; }
-auto_timezone_on() { [[ $(defaults read /Library/Preferences/com.apple.timezone.auto Active 2>/dev/null) == 1 ]]; }
-current_ntp() { awk '$1 == "server" { print $2; exit }' /etc/ntp.conf 2>/dev/null; }
+RULE_FILES=(meta-ai-noncn.yaml)
+RULE_RAW=('https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.yaml')
+RULE_CDN=('https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml')
+for _rn in private reject proxy direct lancidr cncidr telegramcidr; do
+    RULE_FILES+=("loyal-$_rn.yaml")
+    RULE_RAW+=("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/$_rn.txt")
+    RULE_CDN+=("https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/$_rn.txt")
+done
+unset _rn
 
-set_timezone() {
-    [[ $TIMEZONE == skip ]] && return 0
-    # 开着「根据位置自动设置时区」的话，系统会按所在地把时区改回去
-    if auto_timezone_on; then
-        if "${SUDO[@]}" defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false; then
-            say '已关闭「根据位置自动设置时区」'
-        else
-            say '没关掉「根据位置自动设置时区」，请在「系统设置 → 通用 → 日期与时间」里手动关掉，不然时区会被改回去' "$YELLOW"
-        fi
-    fi
-    [[ $(current_timezone) == "$TIMEZONE" ]] && { say "时区已经是 $TIMEZONE"; return 0; }
-    "${SUDO[@]}" systemsetup -settimezone "$TIMEZONE" >/dev/null 2>&1 ||
-        "${SUDO[@]}" ln -sf "/var/db/timezone/zoneinfo/$TIMEZONE" /etc/localtime
-    if [[ $(current_timezone) == "$TIMEZONE" ]]; then say "时区已设为 $TIMEZONE"
-    else say "时区没设好，可以之后手动运行 sudo systemsetup -settimezone $TIMEZONE" "$YELLOW"; fi
-}
-set_ntp() {
-    # 对时只返回 UTC 时间，不会暴露时区；用国内的服务器直连就行
-    if "${SUDO[@]}" systemsetup -setnetworktimeserver "$NTP_SERVER" >/dev/null 2>&1 &&
-        "${SUDO[@]}" systemsetup -setusingnetworktime on >/dev/null 2>&1; then
-        say "已开启自动对时（${NTP_SERVER}）"
-    else
-        say "自动对时没设好：在「系统设置 → 通用 → 日期与时间」里打开「自动设置时间和日期」，来源填 $NTP_SERVER" "$YELLOW"
-    fi
-}
-# 组合配置只走 IPv4（ipv6: false），TUN 不接管 ::/0；物理网卡留着 IPv6 会导致流量绕过 Clash（撞墙超时卡顿 + 真实 IPv6 泄露）
-disable_ipv6_services() {
-    local s
-    if (( ${#V6_SERVICES[@]} == 0 )); then
-        say '物理网卡的 IPv6 已经关闭（或仅本地链接）'
-        return 0
-    fi
-    for s in "${V6_SERVICES[@]}"; do
-        if "${SUDO[@]}" networksetup -setv6off "$s" >/dev/null 2>&1; then
-            say "已关闭「${s}」的 IPv6（防绕过 Clash 泄露与超时卡顿）"
-        elif "${SUDO[@]}" networksetup -setv6linklocal "$s" >/dev/null 2>&1; then
-            say "已将「${s}」的 IPv6 设为仅本地链接（防公网 IPv6 绕过 Clash）"
-        else
-            say "没关掉「${s}」的 IPv6，请手动运行：sudo networksetup -setv6off '${s}'" "$YELLOW"
-        fi
-    done
-}
-# 双出口：macOS 按「网络服务顺序」选默认路由（相当于跃点数）：默认出口排第一，Clash 出口排最后
-set_dual_exit_network() {
-    local def_svc clash_svc s
-    local -a order=()
-    def_svc=$(service_of "$DEFAULT_IF"); clash_svc=$(service_of "$CLASH_IF")
-    if [[ -z $def_svc || -z $clash_svc ]]; then
-        say "没找到「${DEFAULT_IF}」或「${CLASH_IF}」对应的网络服务，双出口的网络设置要手动做：在「系统设置 → 网络」的服务顺序里把默认出口排第一、Clash 出口排最后。" "$YELLOW"
-        return 0
-    fi
-    order=("$def_svc")
-    while IFS= read -r s; do
-        s=${s#\*}
-        [[ -z $s || $s == "$def_svc" || $s == "$clash_svc" ]] || order+=("$s")
-    done < <(networksetup -listallnetworkservices 2>/dev/null | tail -n +2)
-    order+=("$clash_svc")
-    if "${SUDO[@]}" networksetup -ordernetworkservices "${order[@]}"; then
-        say "双出口：网络服务顺序改为 $(join_by ' > ' "${order[@]}")"
-    else
-        say "没改成网络服务顺序，请在「系统设置 → 网络 → 设定服务顺序」里把「${def_svc}」排第一、「${clash_svc}」排最后" "$YELLOW"
-    fi
-}
-
-# ───────────── Clash Verge 的退出和重新打开 ─────────────
-APP=''
-find_app() {
-    local p
-    for p in "/Applications/Clash Verge.app" "$HOME/Applications/Clash Verge.app"; do [[ -d $p ]] && { printf '%s' "$p"; return 0; }; done
-    p=$(ps -axo comm= 2>/dev/null | grep -m1 '/Contents/MacOS/clash-verge$')
-    [[ -n $p ]] && printf '%s' "${p%/Contents/MacOS/*}"
-}
-clash_running() { pgrep -x clash-verge >/dev/null 2>&1; }
-quit_clash() {
-    local n
-    osascript -e 'quit app "Clash Verge"' >/dev/null 2>&1
-    for (( n = 0; n < 20; n++ )); do clash_running || return 0; sleep 1; done
-    pkill -x clash-verge >/dev/null 2>&1
-    for (( n = 0; n < 10; n++ )); do clash_running || return 0; sleep 1; done
-    return 1
-}
-REOPEN=0
-# 脚本替你退出了 Clash Verge 的话，不管成功还是中途出错，最后都重新打开它，免得一直断着代理
-reopen_clash() {
-    (( REOPEN )) || return 0
-    REOPEN=0
-    if [[ -n $APP ]] && open "$APP" >/dev/null 2>&1; then say '已重新打开 Clash Verge。' "$GREEN"
-    else say '没能重新打开 Clash Verge，请手动打开它。' "$YELLOW"; fi
-}
-trap reopen_clash EXIT
-
-find_mihomo() {
-    local k app
-    if [[ -n $MIHOMO ]]; then
-        [[ -x $MIHOMO ]] || die "--mihomo 指定的「${MIHOMO}」不能执行。"
-        printf '%s' "$MIHOMO"
-        return 0
-    fi
-    app=${APP:-$(find_app)}
-    for k in "$app/Contents/MacOS/verge-mihomo" "$(command -v verge-mihomo 2>/dev/null)"; do
-        [[ -n $k && $k != /Contents/* && -x $k ]] && { printf '%s' "$k"; return 0; }
-    done
-}
-
-# 原地刷新已有「组合配置」中的内联订阅节点（不需要 sudo，也不用重答问题）
-update_nodes() {
-    read_subscriptions
-    local i existing=-1 first prof_path l cur_src='' in_payload=0 count=0 pl mihomo check out
-    local re_src='^    # setup-clash-ai source-file:[[:space:]]*([^[:space:]]+)'
-    local -a out_lines=()
-    for i in "${!SUB_UID[@]}"; do
-        [[ ${SUB_TYPE[i]} == local && -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]] || continue
-        first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
-        first=${first#$'\xef\xbb\xbf'}
-        if [[ $first == "$PROFILE_MARKER"* ]]; then existing=$i; break; fi
-    done
-    (( existing >= 0 )) || die '还没有生成过「组合配置」：请先完整运行一次脚本。'
-    prof_path=$VERGE_DIR/profiles/${SUB_FILE[existing]}
-    while IFS= read -r l || [[ -n $l ]]; do
-        l=${l%$'\r'}
-        if (( in_payload )); then
-            [[ $l == '      '* ]] && continue
-            in_payload=0
-        fi
-        if [[ $l =~ $re_src ]]; then
-            cur_src=${BASH_REMATCH[1]}
-            out_lines+=("$l")
-        elif [[ -n $cur_src && $l == '    payload:' ]]; then
-            pl=$(proxies_payload "$cur_src")
-            [[ -n $pl ]] || die "订阅文件 $cur_src 不存在或没有节点：请先在 Clash Verge 订阅页更新订阅；若已删除或重新导入过订阅（底层文件名已变），请不带 --update-nodes 重新运行一次脚本。"
-            out_lines+=('    payload:' "$pl")
-            cur_src='' in_payload=1 count=$(( count + 1 ))
-        else
-            [[ $l != '    '* ]] && cur_src=''
-            out_lines+=("$l")
-        fi
-    done < "$prof_path"
-    (( count > 0 )) || die '当前「组合配置」还是旧版 type: file 格式，请完整重新运行一次脚本升级到内联格式。'
-    check=$(mktemp "${TMPDIR:-/tmp}/combined-profile-update.XXXXXX") || die '建不了临时文件。'
-    printf '%s\n' "${out_lines[@]}" > "$check"
-    mihomo=$(find_mihomo)
-    if [[ -n $mihomo ]]; then
-        out=$("$mihomo" -t -d "$VERGE_DIR" -f "$check" 2>&1)
-        [[ $out == *'test is successful'* ]] || { rm -f "$check"; die "刷新节点后内核检查未通过，未改动原文件："$'\n'"$out"; }
-    fi
-    printf '%s\n' "${out_lines[@]}" > "$prof_path" || { rm -f "$check"; die '写入更新后的组合配置失败。'; }
-    rm -f "$check"
-    say "已从 $count 个订阅文件同步最新节点到「组合配置」（${SUB_FILE[existing]}）。在 Clash Verge「订阅」页点一下重新激活即可生效。" "$GREEN"
-}
-
-# ───────────── 主流程 ─────────────
+# ───────────── 公共主流程组件 ─────────────
 choose_subscriptions() {
     local spec tok n i j m dup msg chosen unknown uniq
     local -a toks=()
@@ -1241,20 +1015,9 @@ choose_subscriptions() {
 }
 key_taken() { local x; for x in "${KEYS[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
 
-main() {
-    local i j p k n base kw pattern gs first existing uid file cur items_at insert_at
-    local -a names=() nodes=()
-    if (( EUID == 0 )) && [[ -z $CLASH_DIR ]]; then
-        die '请用普通用户运行，不要加 sudo：配置在你自己的用户目录里，需要管理员的步骤脚本会自己调用 sudo。'
-    fi
-    [[ -f $VERGE_DIR/profiles.yaml ]] || die "找不到 Clash Verge 的配置目录 ${VERGE_DIR}。请先安装 Clash Verge Rev 并至少打开一次。"
-    if (( VERIFY )); then verify; exit $?; fi
-    if (( UPDATE_NODES )); then update_nodes; exit $?; fi
-
-    say '=== Clash Verge 分流配置：安全连接 AI、合理分流、安全连接代理 ===' "$CYAN"
-    (( DRY_RUN )) && say '（演练模式：只生成并检查配置，不改任何东西）' "$YELLOW"
-
-    # 1. 选订阅
+select_subscriptions_and_ai() {
+    local i j p k n base kw pattern any_ai=0
+    local -a kw_list=() nodes=()
     read_subscriptions
     REMOTE=(); for i in "${!SUB_UID[@]}"; do [[ ${SUB_TYPE[i]} == remote ]] && REMOTE+=("$i"); done
     (( ${#REMOTE[@]} )) || die '订阅页里还没有订阅：先在 Clash Verge 的「订阅」页导入至少一个订阅链接。'
@@ -1271,12 +1034,11 @@ main() {
         KEYS+=("$k")
     done
 
-    # 2. 每个订阅里怎么认出能用 AI 的节点
+    # 每个订阅里怎么认出能用 AI 的节点
     say ''
     say 'AI 层只放能用 AI 的节点。机场注明了哪些节点能用 AI（比如名字带 GPT，或只有某几个地区）时，输入关键词，多个用 | 隔开；直接回车 = 按支持 AI 的地区筛。'
-    local -a kw_list=() ai_parts=()
+    AI_PARTS=()
     (( AI_KEYWORDS_SET )) && IFS=';' read -r -a kw_list <<< "$AI_KEYWORDS"
-    local any_ai=0
     for p in "${!CHOSEN[@]}"; do
         i=${CHOSEN[p]}
         while true; do
@@ -1286,104 +1048,17 @@ main() {
             say "  「${kw}」不是有效的正则表达式，请重新输入" "$YELLOW"
         done
         pattern=${kw:-$REGION_AI}
-        ai_parts+=("^$(esc_re "[${KEYS[p]}] ").*($pattern)")
+        AI_PARTS+=("^$(esc_re "[${KEYS[p]}] ").*($pattern)")
         nodes=()
         while IFS= read -r n; do nodes+=("$n"); done < <(node_names "${SUB_FILE[i]}" | re_keep "$pattern" | re_drop "$BLOCK_AI")
         if (( ${#nodes[@]} == 0 )); then say "  ！订阅「${SUB_NAME[i]}」没有节点能进 AI 层，检查关键词" "$YELLOW"
         else any_ai=1; say "  「${SUB_NAME[i]}」能进 AI 层的 ${#nodes[@]} 个节点：$(join_by '、' "${nodes[@]}")"; fi
     done
     (( any_ai )) || die 'AI 层一个节点都没有，请换关键词重新运行。'
+}
 
-    # 3. 时区
-    if [[ -z $TIMEZONE ]]; then
-        say ''
-        say "时区要和 AI 节点所在地一致（网站会看到系统时区；现在是 $(current_timezone)）："
-        for i in "${!TZ_IDS[@]}"; do say "  $(( i + 1 )). ${TZ_LABELS[i]}"; done
-        ask_index '选哪个？' "${#TZ_IDS[@]}" 1; TIMEZONE=${TZ_IDS[REPLY_VAL]}
-    fi
-    if [[ $TIMEZONE != skip && ( $TIMEZONE == *..* || ! -f /usr/share/zoneinfo/$TIMEZONE ) ]]; then
-        die "没有这个时区：${TIMEZONE}（用 sudo systemsetup -listtimezones 查，或填 skip）"
-    fi
-
-    # 4. 广告拦截默认开不开
-    [[ -n $ADBLOCK ]] || { ask_choice '广告拦截默认开吗？on / off' off on off; ADBLOCK=$REPLY_VAL; }
-
-    # 5. 双出口
-    if [[ -z $DUAL_EXIT ]]; then
-        say ''
-        say '双出口：电脑同时连着两个网络（比如网线和手机热点）时，可以让流量分开走。只有一个网络就选 no。'
-        say '  split  直连流量走「默认出口」，代理流量（所有节点）走「Clash 出口」，默认出口断网自动切备用（校园网+手机热点省流量首选）'
-        say '  all    开 TUN 时一切经 Clash 从「Clash 出口」出去，关 TUN 时一切走「默认出口」（严格隔离内网首选）'
-        ask_choice '用哪种？no / all / split' no no all split; DUAL_EXIT=$REPLY_VAL
-    fi
-    if [[ $DUAL_EXIT != no ]]; then
-        local def_wired=0 def_wifi=0 kind def_role clash_role lan_if found
-        list_nics
-        if [[ -z $DEFAULT_IF || -z $CLASH_IF ]]; then
-            (( ${#NIC_DEV[@]} >= 2 )) || die "双出口需要两块物理网卡，这台电脑只找到 ${#NIC_DEV[@]} 块。"
-            say '物理网卡：'
-            for i in "${!NIC_DEV[@]}"; do
-                if [[ ${NIC_PORT[i]} == Wi-Fi* ]]; then kind=无线; (( def_wifi )) || def_wifi=$(( i + 1 ))
-                else kind=有线; (( def_wired )) || def_wired=$(( i + 1 )); fi
-                say "  $(( i + 1 )). ${NIC_DEV[i]}（${NIC_PORT[i]}，${kind}，$(nic_status "${NIC_DEV[i]}")）"
-            done
-            (( def_wired )) || def_wired=1; (( def_wifi )) || def_wifi=2
-            (( def_wifi != def_wired )) || def_wifi=$(( def_wired == 1 ? 2 : 1 ))   # 两块都是无线或都是有线时，默认值别指向同一块
-            if [[ $DUAL_EXIT == all ]]; then def_role='关 TUN 时一切走它' clash_role='开 TUN 时一切走它'
-            else def_role='直连流量和关 TUN 时都走它' clash_role='代理流量（所有节点）走它'; fi
-            [[ -n $DEFAULT_IF ]] || { ask_index "哪块网卡做「默认出口」（${def_role}）？" "${#NIC_DEV[@]}" "$def_wired"; DEFAULT_IF=${NIC_DEV[REPLY_VAL]}; }
-            [[ -n $CLASH_IF ]] || { ask_index "哪块网卡做「Clash 出口」（${clash_role}）？" "${#NIC_DEV[@]}" "$def_wifi"; CLASH_IF=${NIC_DEV[REPLY_VAL]}; }
-        fi
-        ifconfig "$DEFAULT_IF" >/dev/null 2>&1 && ifconfig "$CLASH_IF" >/dev/null 2>&1 || die "找不到网卡「${DEFAULT_IF}」或「${CLASH_IF}」。"
-        [[ $DEFAULT_IF != "$CLASH_IF" ]] || die '默认出口和 Clash 出口不能是同一块网卡。'
-        # 局域网域名的 DNS：直连从哪块网卡出去，就用那边的 DNS
-        if [[ $DUAL_EXIT == all ]]; then lan_if=$CLASH_IF; else lan_if=$DEFAULT_IF; fi
-        if [[ -z $LAN_DNS ]]; then
-            found=$(detect_dns "$lan_if")
-            if [[ -n $found ]]; then ask "局域网域名用的 DNS（从「${lan_if}」读到的，回车确认）" "$found"
-            else ask "没读到「${lan_if}」的 DNS。运行 ipconfig getpacket ${lan_if}，把 domain_name_server 那一项填在这里" ''; fi
-            LAN_DNS=$REPLY_VAL
-        fi
-        local re_ip='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
-        [[ $LAN_DNS =~ $re_ip ]] || die "局域网 DNS「${LAN_DNS}」不是 IPv4 地址。"
-    fi
-
-    # 系统设置里哪些要改：和现在一样的不动，一样都不用改就不要管理员密码
-    local need_tz=0 need_ntp=0 need_v6=0 cur_ntp
-    cur_ntp=$(current_ntp)
-    collect_ipv6_services
-    if (( ! SKIP_SYSTEM )); then
-        [[ $TIMEZONE != skip ]] && { [[ $(current_timezone) != "$TIMEZONE" ]] || auto_timezone_on; } && need_tz=1
-        [[ $cur_ntp != "$NTP_SERVER" ]] && need_ntp=1
-        (( ${#V6_SERVICES[@]} )) && need_v6=1
-    fi
-
-    # 汇总
-    names=(); for i in "${CHOSEN[@]}"; do names+=("${SUB_NAME[i]}"); done
-    say ''
-    say '=== 将要做的事 ===' "$CYAN"
-    say "  订阅：$(join_by '、' "${names[@]}")"
-    local dual_text=否
-    [[ $DUAL_EXIT == all ]] && dual_text="all（开 TUN 时一切走 ${CLASH_IF}，关 TUN 走 ${DEFAULT_IF}；局域网 DNS ${LAN_DNS}）"
-    [[ $DUAL_EXIT == split ]] && dual_text="split（直连走 ${DEFAULT_IF}，代理走 ${CLASH_IF}；局域网 DNS ${LAN_DNS}）"
-    say "  时区：${TIMEZONE}；广告拦截默认：${ADBLOCK}；双出口：$dual_text"
-    if (( SKIP_SYSTEM )); then say '  系统设置：按 --skip-system 不动'
-    else
-        local -a sys_text=()
-        (( need_tz )) && sys_text+=("时区（现在 $(current_timezone)$(auto_timezone_on && echo '，开着自动设置时区')）")
-        (( need_ntp )) && sys_text+=("对时服务器（现在 ${cur_ntp:-没设}，改成 ${NTP_SERVER}）")
-        (( need_v6 )) && sys_text+=("关闭物理网卡 IPv6（$(join_by '、' "${V6_SERVICES[@]}")）")
-        [[ $DUAL_EXIT != no ]] && sys_text+=('双出口网络服务顺序')
-        if (( ${#sys_text[@]} )); then say "  系统设置要改：$(join_by '、' "${sys_text[@]}")"; else say '  系统设置：时区、对时和 IPv6 都已经是要的设置，不用改'; fi
-    fi
-    if (( ! DRY_RUN && ! YES )); then
-        say '  执行时需要先退出 Clash Verge；退出期间 TUN 会断开，所有流量（包括 AI）都会直连。' "$YELLOW"
-        ask_choice '确认开始？y / n' y yes no
-        [[ $REPLY_VAL == yes ]] || { say '已取消，什么都没改。'; exit 0; }
-    fi
-
-    # 生成组合配置（使用 type: inline 内联订阅节点，兼容 CVR 2.5.10+ 服务沙盒且 0ms 离线加载）
-    local prov='' payload block use private_dns ad_proxies profile bind=''
+build_and_validate_profiles() {
+    local i p k prov='' payload block use private_dns ad_proxies bind='' ai_filter ai_exclude
     local split_proxies='' split_group='' direct_target='DIRECT'
     local proxy_dns="['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
     local direct_dns="['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
@@ -1395,7 +1070,7 @@ main() {
         [[ -n $payload ]] || die "订阅「${SUB_NAME[i]}」（${SUB_FILE[i]}）里没有读到任何节点：请先在 Clash Verge 订阅页更新一次该订阅。"
         printf -v block "  %s:\n    type: inline\n    # setup-clash-ai source-file: %s\n    exclude-filter: %s\n    exclude-type: 'direct'\n    override:\n      additional-prefix: %s\n%s    payload:\n%s\n" \
             "$(yq "$k")" "${SUB_FILE[i]}" "$(yq "$INFO_FILTER")" "$(yq "[$k] ")" "$bind" "$payload"
-        prov+=$block
+        prov="${prov}${block}"
         quoted+=("$(yq "$k")")
     done
     use="[$(join_by ', ' "${quoted[@]}")]"
@@ -1403,7 +1078,6 @@ main() {
     if [[ $DUAL_EXIT == split ]]; then
         printf -v split_proxies "# 双出口 split：显式双网卡直连出口，供「直连」fallback 组使用。\nproxies:\n  - name: 直连-默认\n    type: direct\n    interface-name: %s\n  - name: 直连-备用\n    type: direct\n    interface-name: %s\n\n" \
             "$(yq "$DEFAULT_IF")" "$(yq "$CLASH_IF")"
-        # lazy: false + 纯 IP 探测地址：防止拔掉网线或校园网熄灯断外网时，因默认懒加载或域名解析依赖 #直连 自身而形成死锁
         printf -v split_group "  # 直连层：优先走默认出口，拔线或断外网后 15 秒内自动切到备用网卡，恢复后自动切回。\n  - name: 直连\n    type: fallback\n    lazy: false\n    proxies: [直连-默认, 直连-备用]\n    url: 'https://223.5.5.5/resolve?name=qq.com&type=A'\n    expected-status: 200\n    interval: 15\n"
         direct_target='直连'
         proxy_dns="['https://223.5.5.5/dns-query#直连-备用', 'https://1.12.12.12/dns-query#直连-备用']"
@@ -1412,26 +1086,24 @@ main() {
     elif [[ $DUAL_EXIT == all ]]; then
         private_dns="$(yq "$LAN_DNS"), 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     else
-        # 单出口下给 system 加国内加密 DNS 兜底：macOS TUN 接管系统 DNS 后 Mihomo 可能把 system 解析器清为空列表
         private_dns="'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     fi
-    local ai_filter ai_exclude
-    ai_filter=$(yq "$(join_by '|' "${ai_parts[@]}")"); ai_exclude=$(yq "$BLOCK_AI")
-    expand_shared "$TEMPLATE"; profile=$REPLY_STR
-    replace_tok "$profile" '{{SPLIT_PROXIES}}' "$split_proxies"; profile=$REPLY_STR
-    replace_tok "$profile" '{{PROVIDERS}}' "$prov"; profile=$REPLY_STR
-    replace_tok "$profile" '{{USE}}' "$use"; profile=$REPLY_STR
-    replace_tok "$profile" '{{AI_FILTER}}' "$ai_filter"; profile=$REPLY_STR
-    replace_tok "$profile" '{{AI_EXCLUDE}}' "$ai_exclude"; profile=$REPLY_STR
-    replace_tok "$profile" '{{AD_PROXIES}}' "$ad_proxies"; profile=$REPLY_STR
-    replace_tok "$profile" '{{SPLIT_GROUP}}' "$split_group"; profile=$REPLY_STR
-    replace_tok "$profile" '{{DIRECT_TARGET}}' "$direct_target"; profile=$REPLY_STR
-    replace_tok "$profile" '{{PROXY_DNS}}' "$proxy_dns"; profile=$REPLY_STR
-    replace_tok "$profile" '{{DIRECT_DNS}}' "$direct_dns"; profile=$REPLY_STR
-    replace_tok "$profile" '{{PRIVATE_DNS}}' "$private_dns"; profile=$REPLY_STR
+    ai_filter=$(yq "$(join_by '|' "${AI_PARTS[@]}")"); ai_exclude=$(yq "$BLOCK_AI")
+    expand_shared "$TEMPLATE"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{SPLIT_PROXIES}}' "$split_proxies"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{PROVIDERS}}' "$prov"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{USE}}' "$use"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{AI_FILTER}}' "$ai_filter"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{AI_EXCLUDE}}' "$ai_exclude"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{AD_PROXIES}}' "$ad_proxies"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{SPLIT_GROUP}}' "$split_group"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{DIRECT_TARGET}}' "$direct_target"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{PROXY_DNS}}' "$proxy_dns"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{DIRECT_DNS}}' "$direct_dns"; PROFILE_TEXT=$REPLY_STR
+    replace_tok "$PROFILE_TEXT" '{{PRIVATE_DNS}}' "$private_dns"; PROFILE_TEXT=$REPLY_STR
 
     # 生成「安全直连」配置（封死 AI / KYC / Google / Copilot，放行普通必应搜索与验证码/Apple ID，其余全部直连）
-    local safe_proxies='' safe_group='' safe_target='DIRECT' safe_rule_proxy='' safe_profile
+    local safe_proxies='' safe_group='' safe_target='DIRECT' safe_rule_proxy=''
     local safe_dns="['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']"
     local safe_private_dns="'system', 'https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'"
     if [[ $DUAL_EXIT != no ]]; then
@@ -1443,23 +1115,22 @@ main() {
         safe_dns="['https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连']"
         safe_private_dns="$(yq "${LAN_DNS}#直连"), 'https://223.5.5.5/dns-query#直连', 'https://1.12.12.12/dns-query#直连'"
     fi
-    expand_shared "$SAFE_TEMPLATE"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{SAFE_PROXIES}}' "$safe_proxies"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{SAFE_GROUP}}' "$safe_group"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{AD_PROXIES}}' "$ad_proxies"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{SAFE_TARGET}}' "$safe_target"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{SAFE_RULE_PROXY}}' "$safe_rule_proxy"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{SAFE_DNS}}' "$safe_dns"; safe_profile=$REPLY_STR
-    replace_tok "$safe_profile" '{{SAFE_PRIVATE_DNS}}' "$safe_private_dns"; safe_profile=$REPLY_STR
+    expand_shared "$SAFE_TEMPLATE"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{SAFE_PROXIES}}' "$safe_proxies"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{SAFE_GROUP}}' "$safe_group"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{AD_PROXIES}}' "$ad_proxies"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{SAFE_TARGET}}' "$safe_target"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{SAFE_RULE_PROXY}}' "$safe_rule_proxy"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{SAFE_DNS}}' "$safe_dns"; SAFE_PROFILE_TEXT=$REPLY_STR
+    replace_tok "$SAFE_PROFILE_TEXT" '{{SAFE_PRIVATE_DNS}}' "$safe_private_dns"; SAFE_PROFILE_TEXT=$REPLY_STR
 
     # 用内核检查生成的两份配置
     local mihomo='' check safe_check out
-    APP=$(find_app)
     mihomo=$(find_mihomo)
     check=$(mktemp "${TMPDIR:-/tmp}/combined-profile.XXXXXX") || die '建不了临时文件。'
     safe_check=$(mktemp "${TMPDIR:-/tmp}/safe-direct.XXXXXX") || { rm -f "$check"; die '建不了临时文件。'; }
-    printf '%s\n' "$profile" > "$check"
-    printf '%s\n' "$safe_profile" > "$safe_check"
+    printf '%s\n' "$PROFILE_TEXT" > "$check"
+    printf '%s\n' "$SAFE_PROFILE_TEXT" > "$safe_check"
     if [[ -n $mihomo ]]; then
         for k in "$check" "$safe_check"; do
             out=$("$mihomo" -t -d "$VERGE_DIR" -f "$k" 2>&1)
@@ -1467,7 +1138,7 @@ main() {
         done
         say '内核检查通过（组合配置 + 安全直连）。' "$GREEN"
     else
-        say '没找到 verge-mihomo，跳过内核检查（Clash Verge.app 不在「应用程序」里时用 --mihomo 指定内核）。' "$YELLOW"
+        say '没找到 verge-mihomo，跳过内核检查（可用 --mihomo 指定内核路径）。' "$YELLOW"
     fi
 
     if (( DRY_RUN )); then
@@ -1478,21 +1149,11 @@ main() {
         exit 0
     fi
     rm -f "$check" "$safe_check"
+}
 
-    # 需要管理员的步骤先拿到 sudo，拿不到就什么都不改（放在退出 Clash Verge 之前，免得输密码时一直断着代理）
-    SUDO=()
-    if (( need_tz || need_ntp || need_v6 )) || [[ $DUAL_EXIT != no && $SKIP_SYSTEM == 0 ]]; then
-        if (( EUID != 0 )); then
-            say '改时区、对时、关闭物理网卡 IPv6（或双出口网络顺序）需要管理员权限，下面可能要你输入开机密码。'
-            sudo -v || die '没拿到管理员权限，什么都没改。只想改 Clash 就加 --skip-system。'
-            SUDO=(sudo)
-        fi
-    fi
-
-    # 预放规则缓存（缺哪个下哪个）：趁 Clash Verge 还开着，经它现在的代理下载；Clash Verge 启动时会把这些缓存交给内核，
-    # 内核就不用等你选好节点再去下。下不到的，Clash 启动后会自己经代理下载
+download_missing_rulesets() {
     mkdir -p "$VERGE_DIR/ruleset"
-    local dest url code
+    local i dest url code
     for i in "${!RULE_FILES[@]}"; do
         dest="$VERGE_DIR/ruleset/${RULE_FILES[i]}"
         [[ -s $dest ]] && continue
@@ -1504,73 +1165,28 @@ main() {
         done
         if [[ -s $dest ]]; then say '    已下载'; else say '    没下到，Clash 启动后会自己经代理下载' "$YELLOW"; fi
     done
+}
 
-    # 等 Clash Verge 退出（指定了别的配置目录时，改的不是正在运行的那份，不用等）
-    if [[ -z $CLASH_DIR ]] && clash_running; then
-        if (( RESTART_CLASH )); then
-            say '正在退出 Clash Verge…'
-            quit_clash || die '退不出 Clash Verge：请从菜单栏图标手动退出后重新运行。什么都没改。'
-            REOPEN=1
-        else
-            while clash_running; do
-                (( YES )) && die 'Clash Verge 还在运行：请先从菜单栏图标退出它，或者加 --restart-clash 让脚本来退出。什么都没改。'
-                ask '请从菜单栏图标退出 Clash Verge 然后按回车（输入 q 回车 = 让脚本来退出，改完再帮你打开）' '' || die 'Clash Verge 还在运行：请先从菜单栏图标退出它。什么都没改。'
-                if [[ $(lower "$REPLY_VAL") == q ]]; then
-                    quit_clash || die '退不出 Clash Verge：请从菜单栏图标手动退出后重新运行。什么都没改。'
-                    REOPEN=1
-                fi
-            done
-        fi
-    fi
-
-    # 动手前先确认 config.yaml 的格式脚本认得，免得改到一半才失败
-    if grep -Eq '^tun:[[:space:]]*[{][[:space:]]*[^}[:space:]]' "$VERGE_DIR/config.yaml" 2>/dev/null; then
-        die 'config.yaml 里的 tun 是单行写法，脚本没法安全修改：先在 Clash Verge 的 TUN 设置里改一项再改回来（让它重新保存），然后重新运行。什么都没改。'
-    fi
-
-    # 备份：放在 Clash Verge 配置目录里（profiles.yaml 含订阅链接，留在原来的位置，不散到别处）
-    local backup; backup="$VERGE_DIR/setup-backup-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$backup/profiles" || die "建不了备份目录 ${backup}，什么都没改。"
-    for k in config.yaml verge.yaml profiles.yaml; do
-        [[ -f $VERGE_DIR/$k ]] && { cp -p "$VERGE_DIR/$k" "$backup/" || die "备份 $k 失败，什么都没改。"; }
-    done
-    [[ -f $VERGE_DIR/profiles/Merge.yaml ]] && { cp -p "$VERGE_DIR/profiles/Merge.yaml" "$backup/profiles/" || die '备份 Merge.yaml 失败，什么都没改。'; }
-    {
-        echo "# 时区"; current_timezone
-        echo "# 根据位置自动设置时区（1 = 开）"; defaults read /Library/Preferences/com.apple.timezone.auto Active 2>/dev/null
-        echo "# /etc/ntp.conf"; cat /etc/ntp.conf 2>/dev/null
-        echo "# 网络服务顺序"; networksetup -listnetworkserviceorder 2>/dev/null
-        for k in "${PHYS_SERVICES[@]}"; do
-            echo "# 网络服务「${k}」"; networksetup -getinfo "$k" 2>/dev/null
-        done
-        echo "# 网卡地址"; ifconfig 2>/dev/null
-        echo "# 路由"; netstat -rn 2>/dev/null
-    } > "$backup/system-state.txt" 2>&1
-    say "已备份到 $backup" "$GREEN"
-
-    # 系统：时区、对时、关闭物理网卡 IPv6、双出口的网络设置
-    if (( SKIP_SYSTEM )); then
-        say '按 --skip-system 跳过时区、对时和网络设置' "$YELLOW"
+wait_or_quit_clash() {
+    [[ -z $CLASH_DIR ]] && clash_running || return 0
+    if (( RESTART_CLASH )); then
+        say '正在退出 Clash Verge…'
+        quit_clash || die "退不出 Clash Verge：请从${TRAY_NAME}手动退出后重新运行。什么都没改。"
+        REOPEN=1
     else
-        if (( need_tz )); then set_timezone; elif [[ $TIMEZONE != skip ]]; then say "时区已经是 $TIMEZONE"; fi
-        if (( need_ntp )); then set_ntp; else say "对时服务器已经是 $NTP_SERVER"; fi
-        disable_ipv6_services
-        if [[ $DUAL_EXIT != no ]]; then set_dual_exit_network; fi
+        while clash_running; do
+            (( YES )) && die "Clash Verge 还在运行：请先从${TRAY_NAME}退出它，或者加 --restart-clash 让脚本来退出。什么都没改。"
+            ask "请从${TRAY_NAME}退出 Clash Verge 然后按回车（输入 q 回车 = 让脚本来退出，改完再帮你打开）" '' || die "Clash Verge 还在运行：请先从${TRAY_NAME}退出它。什么都没改。"
+            if [[ $(lower "$REPLY_VAL") == q ]]; then
+                quit_clash || die "退不出 Clash Verge：请从${TRAY_NAME}手动退出后重新运行。什么都没改。"
+                REOPEN=1
+            fi
+        done
     fi
+}
 
-    # Clash Verge 基础设置：config.yaml
-    # macOS 上用 mixed 栈（TCP 走系统栈、UDP 走 gVisor），比纯 gVisor 更少卡顿和休眠断流；同时劫持 UDP + TCP 53 端口
-    load_lines "$VERGE_DIR/config.yaml"
-    set_top_key mode rule
-    set_top_key ipv6 false
-    set_tun_key stack mixed
-    set_tun_key auto-route true
-    set_tun_key strict-route true
-    set_tun_list dns-hijack any:53 'tcp://any:53'
-    # split 模式下直连组与代理节点均已显式绑定各自的 interface-name，开启 auto-detect-interface 不会干扰双出口，且避免拔网线或切回原生订阅时被死网口锁死
-    if [[ $DUAL_EXIT == all ]]; then set_tun_key auto-detect-interface false; else set_tun_key auto-detect-interface true; fi
-    save_lines "$VERGE_DIR/config.yaml" || die '写 config.yaml 失败。'
-
+write_verge_and_profiles() {
+    local backup=$1 i first existing=-1 existing_safe=-1 uid='' file='' safe_uid='' safe_file='' cur items_at insert_at gs
     # verge.yaml：关 DNS 覆写、关系统代理
     load_lines "$VERGE_DIR/verge.yaml"
     set_top_key enable_dns_settings false
@@ -1583,7 +1199,7 @@ main() {
         say "注意：原来的全局扩展覆写配置里有别的内容，已备份到 $backup/profiles，需要的话手动合并回去。" "$YELLOW"
     fi
     {
-        printf '# 由 setup-clash-ai-macos.sh 生成（原文件已备份）\nprofile:\n  store-selected: true\n  store-fake-ip: true\n'
+        printf '# 由 %s 生成（原文件已备份）\nprofile:\n  store-selected: true\n  store-fake-ip: true\n' "$SCRIPT_NAME"
         if [[ $DUAL_EXIT != no ]]; then printf '# 双出口的设置（--verify 读这一行，别改）\n# setup-clash-ai dual-exit: mode=%s; clash=%s; default=%s\n' "$DUAL_EXIT" "$CLASH_IF" "$DEFAULT_IF"; fi
         if [[ $DUAL_EXIT == all ]]; then printf '# 双出口 all：Clash 的所有出站都从这块网卡出去\ninterface-name: %s\n' "$CLASH_IF"; fi
     } > "$merge_path" || die '写全局扩展覆写配置失败。'
@@ -1594,8 +1210,6 @@ main() {
 
     # 组合配置与安全直连：已有就原地更新，没有就新建，并将「组合配置」设为当前配置
     read_subscriptions
-    existing=-1
-    local existing_safe=-1 safe_uid='' safe_file=''
     for i in "${!SUB_UID[@]}"; do
         [[ ${SUB_TYPE[i]} == local && -n ${SUB_FILE[i]} && -f $VERGE_DIR/profiles/${SUB_FILE[i]} ]] || continue
         first=''; IFS= read -r first < "$VERGE_DIR/profiles/${SUB_FILE[i]}" || true
@@ -1611,7 +1225,7 @@ main() {
     else
         uid="L$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 11)"
         file="$uid.yaml"
-        local -a item=("- uid: $uid" '  type: local' "  name: $PROFILE_NAME" "  file: $file" '  desc: 由 setup-clash-ai-macos.sh 生成' "  updated: $(date +%s)")
+        local -a item=("- uid: $uid" '  type: local' "  name: $PROFILE_NAME" "  file: $file" "  desc: 由 ${SCRIPT_NAME} 生成" "  updated: $(date +%s)")
         items_at=-1
         for i in "${!LINES[@]}"; do
             [[ ${LINES[i]} =~ ^items:[[:space:]]*\[\][[:space:]]*$ ]] && LINES[i]='items:'
@@ -1623,7 +1237,7 @@ main() {
         LINES=("${LINES[@]:0:insert_at}" "${item[@]}" "${LINES[@]:insert_at}")
         say "新建组合配置（${file}）"
     fi
-    printf '%s\n' "$profile" > "$VERGE_DIR/profiles/$file" || die '写组合配置失败。'
+    printf '%s\n' "$PROFILE_TEXT" > "$VERGE_DIR/profiles/$file" || die '写组合配置失败。'
 
     if (( existing_safe >= 0 )); then
         safe_uid=${SUB_UID[existing_safe]} safe_file=${SUB_FILE[existing_safe]}
@@ -1647,18 +1261,507 @@ main() {
         LINES=("${LINES[@]:0:insert_at}" "${safe_item[@]}" "${LINES[@]:insert_at}")
         say "新建安全直连配置（${safe_file}）"
     fi
-    printf '%s\n' "$safe_profile" > "$VERGE_DIR/profiles/$safe_file" || die '写安全直连配置失败。'
+    printf '%s\n' "$SAFE_PROFILE_TEXT" > "$VERGE_DIR/profiles/$safe_file" || die '写安全直连配置失败。'
 
     cur=-1; for i in "${!LINES[@]}"; do [[ ${LINES[i]} == current:* ]] && { cur=$i; break; }; done
     if (( cur >= 0 )); then LINES[cur]="current: $uid"; else LINES=("current: $uid" "${LINES[@]}"); fi
     save_lines "$VERGE_DIR/profiles.yaml" || die '写 profiles.yaml 失败。'
 
-    # 脚本退出过 Clash Verge 的话，现在就打开它，并等内核加载好组合配置
+    # 脚本替用户退出过 Clash Verge 的话，现在重新打开并等待内核加载组合配置
     if (( REOPEN )); then
         reopen_clash
-        say '  等 Clash Verge 加载组合配置…'
-        for (( i = 0; i < 30; i++ )); do [[ -n $(group_now AI) ]] && break; sleep 1; done
+        if clash_running; then
+            say '  等 Clash Verge 加载组合配置…'
+            for (( i = 0; i < 30; i++ )); do [[ -n $(group_now AI) ]] && break; sleep 1; done
+        fi
     fi
+}
+
+# ───────────── macOS 网络服务、进程与系统设置 ─────────────
+# 物理网卡：networksetup 列出的硬件端口里系统里真有的那些（不含雷雳网桥），NIC_DEV / NIC_PORT 是同下标的两个数组
+list_nics() {
+    NIC_DEV=() NIC_PORT=()
+    local l d port=''
+    while IFS= read -r l; do
+        case $l in
+            'Hardware Port: '*) port=${l#Hardware Port: } ;;
+            'Device: '*)
+                d=${l#Device: }
+                [[ $d == bridge* ]] && continue
+                ifconfig "$d" >/dev/null 2>&1 || continue
+                NIC_DEV+=("$d") NIC_PORT+=("$port") ;;
+        esac
+    done < <(networksetup -listallhardwareports 2>/dev/null)
+}
+nic_status() { ifconfig "$1" 2>/dev/null | awk '$1 == "status:" { print $2; exit }'; }
+# 网卡收发的字节数：第 7 列是收，第 10 列是发（物理网卡那一行有 MAC 地址，列数是齐的）
+nic_bytes() { netstat -ibn -I "$1" 2>/dev/null | awk -v c="$2" '$3 ~ /^<Link/ { print $c; exit }'; }
+# 网卡对应的网络服务名（「网络」设置里显示的名字，比如 Wi-Fi）
+service_of() {
+    networksetup -listnetworkserviceorder 2>/dev/null | awk -v d="$1" '
+        /^\([0-9*]+\) / { s = $0; sub(/^\([0-9*]+\) /, "", s); sub(/^\*/, "", s) }
+        index($0, "Device: " d ")") { print s; exit }'
+}
+route_if() { route -n get "$1" 2>/dev/null | awk '$1 == "interface:" { print $2; exit }'; }
+service_ipv6_mode() { networksetup -getinfo "$1" 2>/dev/null | sed -n 's/^IPv6:[[:space:]]*//p' | head -1; }
+# 列出所有物理网卡对应的已启用网络服务（PHYS_SERVICES）和其中还没关 IPv6 的服务（V6_SERVICES）
+collect_ipv6_services() {
+    PHYS_SERVICES=() V6_SERVICES=()
+    local i s dup x m
+    list_nics
+    for i in "${!NIC_DEV[@]}"; do
+        s=$(service_of "${NIC_DEV[i]}")
+        [[ -n $s ]] || continue
+        [[ $(networksetup -getnetworkserviceenabled "$s" 2>/dev/null) == Enabled ]] || continue
+        dup=0; for x in "${PHYS_SERVICES[@]}"; do [[ $x == "$s" ]] && dup=1; done
+        (( dup )) && continue
+        PHYS_SERVICES+=("$s")
+        m=$(service_ipv6_mode "$s")
+        if [[ -n $m && $m != Off && $m != Link-local* ]]; then
+            V6_SERVICES+=("$s")
+        fi
+    done
+}
+detect_dns() {
+    local d
+    d=$(ipconfig getoption "$1" domain_name_server 2>/dev/null)
+    [[ -n $d ]] || d=$(ipconfig getoption "$1" router 2>/dev/null)
+    printf '%s' "$d"
+}
+dns_a() {
+    if command -v dig >/dev/null 2>&1; then dig +short +time=3 +tries=1 @223.5.5.5 "$1" A 2>/dev/null | grep -E '^[0-9.]+$' | head -1
+    else nslookup "$1" 223.5.5.5 2>/dev/null | awk '/^Address: /{print $2}' | grep -E '^[0-9.]+$' | head -1; fi
+}
+
+APP=''
+find_app() {
+    local p
+    for p in "/Applications/Clash Verge.app" "$HOME/Applications/Clash Verge.app"; do [[ -d $p ]] && { printf '%s' "$p"; return 0; }; done
+    p=$(ps -axo comm= 2>/dev/null | grep -m1 '/Contents/MacOS/clash-verge$')
+    [[ -n $p ]] && printf '%s' "${p%/Contents/MacOS/*}"
+}
+clash_running() { pgrep -x clash-verge >/dev/null 2>&1; }
+quit_clash() {
+    local n
+    APP=${APP:-$(find_app)}
+    osascript -e 'quit app "Clash Verge"' >/dev/null 2>&1
+    for (( n = 0; n < 20; n++ )); do clash_running || return 0; sleep 1; done
+    pkill -x clash-verge >/dev/null 2>&1
+    for (( n = 0; n < 10; n++ )); do clash_running || return 0; sleep 1; done
+    return 1
+}
+REOPEN=0
+reopen_clash() {
+    local rc=$?
+    if (( REOPEN )); then
+        REOPEN=0
+        APP=${APP:-$(find_app)}
+        if [[ -n $APP ]] && open "$APP" >/dev/null 2>&1; then say '已重新打开 Clash Verge。' "$GREEN"
+        else say '没能重新打开 Clash Verge，请手动打开它。' "$YELLOW"; fi
+    fi
+    return "$rc"
+}
+trap reopen_clash EXIT
+
+find_mihomo() {
+    local k app
+    if [[ -n $MIHOMO ]]; then
+        [[ -x $MIHOMO ]] || die "--mihomo 指定的「${MIHOMO}」不能执行。"
+        printf '%s' "$MIHOMO"
+        return 0
+    fi
+    app=${APP:-$(find_app)}
+    for k in "$app/Contents/MacOS/verge-mihomo" "$(command -v verge-mihomo 2>/dev/null)"; do
+        [[ -n $k && $k != /Contents/* && -x $k ]] && { printf '%s' "$k"; return 0; }
+    done
+}
+
+# split 双出口：分别下载 1 MB，看是哪块网卡在收（会经 Clash 出口用掉约 1 MB 流量）
+test_split_exit() {
+    local kind url range want other what w0 o0 got w o detail probe
+    for kind in proxy direct; do
+        if [[ $kind == proxy ]]; then url='https://speed.cloudflare.com/__down?bytes=1048576' range='' want=$1 other=$2 what="代理流量走 Clash 出口（$1）"
+        else url='https://mirrors.aliyun.com/ubuntu/ls-lR.gz' range='0-1048575' want=$2 other=$1 what="直连流量走默认出口（$2）"; fi
+        w0=$(nic_bytes "$want" 7); o0=$(nic_bytes "$other" 7)
+        got=$(curl -s -o /dev/null -m 30 ${range:+-r "$range"} -w '%{size_download}' "$url" 2>/dev/null); got=${got%%.*}; got=${got:-0}
+        w=$(( ${w0:+$(nic_bytes "$want" 7)} - ${w0:-0} )); o=$(( ${o0:+$(nic_bytes "$other" 7)} - ${o0:-0} ))
+        detail="$want 收到 $(( w / 1024 )) KB，$other 收到 $(( o / 1024 )) KB"
+        if (( got < 524288 )); then mark 跳过 "$what" "下载没成功（只下到 $(( got / 1024 )) KB）"
+        elif (( w * 10 >= got * 9 && o * 2 < got )); then mark 通过 "$what" "$detail"
+        elif [[ $kind == direct ]] && (( o * 10 >= got * 9 )); then
+            if [[ $(nic_status "$want") != active ]]; then
+                mark 通过 "默认出口（$want）未连接已自动切备用" "$detail（已正常改走 $other）"
+            else
+                probe=$(curl --interface "$want" -s -o /dev/null -m 4 -w '%{http_code}' 'https://223.5.5.5/resolve?name=qq.com&type=A' 2>/dev/null)
+                if [[ $probe != 200 ]]; then mark 通过 "默认出口（$want）断外网已自动切备用" "$detail（当前不通外网，已正常改走 $other）"
+                else mark 失败 "$what" "$detail"; fi
+            fi
+        else mark 失败 "$what" "$detail"; fi
+    done
+}
+
+current_timezone() { readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##'; }
+auto_timezone_on() { [[ $(defaults read /Library/Preferences/com.apple.timezone.auto Active 2>/dev/null) == 1 ]]; }
+current_ntp() { awk '$1 == "server" { print $2; exit }' /etc/ntp.conf 2>/dev/null; }
+
+verify() {
+    VERIFY_OK=0 VERIFY_BAD=0
+    local c a='' i tun_if mode='' clash_if='' def_if='' before=0 dev listen sent w gl v6 v6svc v6rt v6dns dual_text=否
+    tun_if=$(ifconfig 2>/dev/null | awk '/^[a-z]/ { i = $1; sub(/:$/, "", i) } /inet 198\.18\.0\.1 / { print i; exit }')
+    read_dual_exit_merge
+    mode=$DE_MODE clash_if=$DE_CLASH def_if=$DE_DEF
+    if [[ -n $mode && -z $def_if ]]; then
+        list_nics
+        for i in "${!NIC_DEV[@]}"; do
+            [[ ${NIC_DEV[i]} != "$clash_if" && $(nic_status "${NIC_DEV[i]}") == active ]] && { def_if=${NIC_DEV[i]}; break; }
+        done
+    fi
+    [[ $mode == all ]] && dual_text="all（开 TUN 时一切走 ${clash_if}，关 TUN 走 ${def_if}）"
+    [[ $mode == split ]] && dual_text="split（代理走 ${clash_if}，直连走 ${def_if}）"
+    read_active_profile_state
+    say ''
+    say "TUN：$([[ -n $tun_if ]] && echo "开（${tun_if}）" || echo 关)；当前配置：${CUR_NAME:-未知}；双出口：$dual_text" "$CYAN"
+    if (( ! COMBINED_ACTIVE && ! SAFE_ACTIVE )); then
+        mark 失败 '当前启用的配置' "当前是「${CUR_NAME:-$CUR_UID}」，不是「组合配置」或「安全直连」，分流与防泄露规则未生效：请到订阅页启用「组合配置」"
+    fi
+    check_active_groups
+    if [[ -n $tun_if ]]; then
+        if (( SAFE_ACTIVE )); then
+            if [[ -z $(trace https://claude.ai/cdn-cgi/trace) ]]; then mark 通过 '安全直连已拦截 AI（claude.ai）' '连接已拒绝，未用真实 IP 发出'
+            else mark 失败 '安全直连未拦住 AI' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
+            if [[ -z $(curl -sI -m 8 https://withpersona.com/ 2>/dev/null) ]]; then mark 通过 '安全直连已拦截 KYC（withpersona.com）' '连接已拒绝，未用真实 IP 发出'
+            else mark 失败 '安全直连未拦住 KYC' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
+            if [[ -z $(curl -sI -m 8 https://www.google.com/generate_204 2>/dev/null) ]]; then mark 通过 '安全直连已拦截 Google' '连接已拒绝，未用真实 IP 发出'
+            else mark 失败 '安全直连未拦住 Google' '拿到响应：请确认首页处于「规则」模式，不要切到「直连」模式'; fi
+            c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
+            if [[ -n $c ]]; then mark 通过 '其余网站与国内必应正常直连' "$(trim "$c")"; else mark 失败 '其余网站正常直连' '没有响应'; fi
+        else
+            [[ $mode == all && -n $def_if ]] && before=$(nic_bytes "$def_if" 10)
+            c=$(trace https://claude.ai/cdn-cgi/trace)
+            if [[ -z $c ]]; then mark 失败 'Claude 走 AI 节点' '没有响应：AI 组是不是还停在「拒绝」？'
+            elif [[ $(kv loc "$c") =~ ^(CN|HK|MO|RU|IR|KP)$ ]]; then mark 失败 'Claude 走 AI 节点' "出口 $(kv ip "$c") 在 $(kv loc "$c")，这个地区不支持 AI"
+            else mark 通过 'Claude 走 AI 节点' "出口 $(kv ip "$c")，地区 $(kv loc "$c")"; fi
+            c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
+            if [[ -n $c ]]; then mark 信息 '其他网站的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是「其他」层所选节点）"; check_clock_skew "$(kv ts "$c")"; else mark 失败 '其他网站的出口' '没有响应'; fi
+            gl=$(curl -s -m 15 -A "$VERIFY_UA" -H 'Accept-Language: en-US' https://www.youtube.com/ 2>/dev/null | grep -oE '"GL":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
+            if [[ -z $gl ]]; then mark 跳过 'Google 认定的地区' '没取到（YouTube 没有响应）'
+            elif [[ $gl =~ ^(CN|HK|MO)$ ]]; then mark 失败 'Google 认定的地区' "Google 认为你在 ${gl}，Gemini 等 Google AI 可能用不了：给「其他」层换一个支持 AI 的地区的节点"
+            else mark 通过 'Google 认定的地区' "${gl}（Google 的请求都走「其他」层）"; fi
+            c=$(curl -s -m 12 https://myip.ipip.net 2>/dev/null)
+            if [[ -n $c ]]; then mark 信息 '国内网站直连' "$(trim "$c")"; else mark 失败 '国内网站直连' '没有响应'; fi
+            a=$(dns_a claude.ai)
+            if [[ $a == 198.18.* ]]; then mark 通过 'DNS 被 Clash 接管' "查询拿到假 IP $a"; else mark 失败 'DNS 被 Clash 接管' "拿到的是 ${a:-（没有结果）}"; fi
+            # 浏览器等程序用的是系统解析器，它发给系统 DNS 的查询也要被接管；用随机子域名，免得读到缓存
+            a=$(dscacheutil -q host -a name "verify-$RANDOM$RANDOM.claude.ai" 2>/dev/null | awk '$1 == "ip_address:" { print $2; exit }')
+            if [[ $a == 198.18.* ]]; then mark 通过 '系统 DNS 也被 Clash 接管' "系统解析拿到假 IP $a"
+            else mark 失败 '系统 DNS 也被 Clash 接管' "系统解析拿到的是 ${a:-（没有结果）}：系统 DNS 绕过了 Clash，查询会泄露、结果可能被污染。在 Clash Verge 里关掉再打开一次 TUN（它开 TUN 时会临时接管系统 DNS）"; fi
+            if command -v dig >/dev/null 2>&1; then
+                w=$(dig +short TXT whoami.ds.akahelp.net 2>/dev/null | tr -d '"' | grep '^ecs' | tr '\n' ' ')
+                if [[ -n $w ]]; then mark 信息 'Clash 自己的境外查询出口' "$w"; else mark 跳过 'Clash 自己的境外查询出口' '查询没有返回'; fi
+            else
+                mark 跳过 'Clash 自己的境外查询出口' '没有 dig'
+            fi
+            if [[ $mode == all && -n $def_if ]]; then
+                sent=$(( $(nic_bytes "$def_if" 10) - ${before:-0} ))
+                if (( sent < 65536 )); then mark 通过 "默认出口（${def_if}）基本不发数据" "测试期间只发出 $(( sent / 1024 )) KB"
+                else mark 失败 "默认出口（${def_if}）基本不发数据" "测试期间发出 $(( sent / 1024 )) KB"; fi
+            fi
+            if [[ $mode == split && -n $def_if ]]; then test_split_exit "$clash_if" "$def_if"; fi
+        fi
+    else
+        mark 跳过 'Claude / DNS 相关检查' 'TUN 关着时这些请求会直连出去，所以不测；打开 TUN 后再运行一次 --verify'
+        c=$(trace https://www.cloudflare.com/cdn-cgi/trace)
+        if [[ -n $c ]]; then mark 信息 'TUN 关时的出口' "$(kv ip "$c")，地区 $(kv loc "$c")（应是本地网络）"; check_clock_skew "$(kv ts "$c")"; fi
+        if [[ -n $mode ]]; then
+            dev=$(route_if 1.1.1.1)
+            if [[ -n $dev ]] && { [[ -n $def_if && $dev == "$def_if" ]] || [[ -z $def_if && $dev != "$clash_if" ]]; }; then
+                mark 通过 "TUN 关时走默认出口（${def_if}）" "系统选 $dev"
+            else
+                mark 失败 "TUN 关时走默认出口（${def_if}）" "系统选 ${dev:-（没有路由）}"
+            fi
+        fi
+    fi
+    # 组合配置只走 IPv4：物理网卡上有公网 IPv6、IPv6 默认路由或 IPv6 DNS 时，流量可能绕过 Clash 导致卡顿与真实 IP 泄露
+    v6='' v6rt='' v6dns=''
+    list_nics
+    for i in "${!NIC_DEV[@]}"; do
+        ifconfig "${NIC_DEV[i]}" 2>/dev/null | awk '$1 == "inet6" { print $2 }' | grep -qE '^[23]' && { v6=${NIC_DEV[i]}; break; }
+    done
+    v6rt=$(route -n get -inet6 2001:4860:4860::8888 2>/dev/null | awk '$1 == "interface:" { print $2; exit }')
+    [[ $v6rt == utun* ]] && v6rt=''
+    v6dns=$(scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\] : [0-9a-fA-F]*:/ { print $3 }' | grep -vE '^(::1|fe80:)' | head -1)
+    if [[ -n $v6 ]]; then
+        v6svc=$(service_of "$v6")
+        mark 失败 '没有绕过 Clash 的 IPv6' "$v6 有公网 IPv6，流量会绕过 Clash 导致卡顿与真实地区泄露。关掉它：sudo networksetup -setv6off '${v6svc:-网络服务名}'"
+    elif [[ -n $v6rt ]]; then
+        v6svc=$(service_of "$v6rt")
+        mark 失败 '没有绕过 Clash 的 IPv6' "存在经 $v6rt 出去的 IPv6 默认路由，可能绕过 Clash。关掉它：sudo networksetup -setv6off '${v6svc:-网络服务名}'"
+    elif [[ -n $v6dns ]]; then
+        mark 失败 '没有绕过 Clash 的 IPv6' "系统 DNS 里还有 IPv6 服务器（$v6dns），可能绕过 IPv4 TUN。请对当前网络服务执行：sudo networksetup -setv6off 'Wi-Fi'"
+    else
+        mark 通过 '没有绕过 Clash 的 IPv6' '无公网 IPv6、无 IPv6 默认路由、无 IPv6 DNS'
+    fi
+    listen=$(netstat -anv -p udp 2>/dev/null | awk '$4 ~ /[.:]1053$/ { print $4 }')
+    if [[ -z $listen ]]; then mark 跳过 'DNS 只监听本机' 'Clash 没在运行'
+    elif ! grep -vqE '^127\.0\.0\.1[.:]1053$' <<< "$listen"; then mark 通过 'DNS 只监听本机' '只有 127.0.0.1:1053'
+    else mark 失败 'DNS 只监听本机' "$(tr '\n' ' ' <<< "$listen")"; fi
+    verify_common_configs_and_env "$mode"
+    if [[ -n $mode && -n $def_if && -n $clash_if ]]; then
+        local ord_res
+        ord_res=$(networksetup -listnetworkserviceorder 2>/dev/null | awk -v d="$def_if" -v c="$clash_if" '
+            index($0, "Device: " d ")") { dp = NR }
+            index($0, "Device: " c ")") { cp = NR }
+            END { if (dp > 0 && cp > 0 && dp >= cp) print "bad" }')
+        if [[ $ord_res == bad ]]; then
+            mark 提醒 '双出口网络服务顺序' "${def_if} 未排在 ${clash_if} 之前，关 TUN 时可能走错出口，重新运行脚本可修复"
+        fi
+    fi
+    if scutil --proxy 2>/dev/null | awk '/HTTPEnable : 1|HTTPSEnable : 1|SOCKSEnable : 1/{f=1} END{exit !f}'; then
+        mark 提醒 'macOS 系统代理残留' '系统网络设置里仍开着 HTTP/HTTPS/SOCKS 代理，纯 TUN 模式下建议关掉，防残留旧端口断网'
+    fi
+    check_chromium_browser Chrome "$HOME/Library/Application Support/Google/Chrome/Local State" chrome
+    check_chromium_browser Edge "$HOME/Library/Application Support/Microsoft Edge/Local State" edge
+    check_chromium_browser Brave "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Local State" brave
+    check_gecko_browser Firefox "$HOME/Library/Application Support/Firefox/Profiles"
+    check_gecko_browser 'Zen Browser' "$HOME/Library/Application Support/zen/Profiles"
+    if auto_timezone_on; then
+        mark 失败 '时区不会被自动改掉' "「根据位置自动设置时区」开着，现在是 $(current_timezone)。关掉它：sudo defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false"
+    else
+        mark 通过 '时区不会被自动改掉' "现在是 $(current_timezone)，没开「根据位置自动设置时区」"
+    fi
+    say ''
+    say "通过 $VERIFY_OK 项，失败 $VERIFY_BAD 项。失效保护需要手动测：AI 组临时选「拒绝」，claude.ai 应该打不开。" "$( (( VERIFY_BAD )) && echo "$RED" || echo "$GREEN")"
+    say '提示：若 Google 搜索仍显示真实城市，看页面底部来源小字：「根据你的设备」= 在「系统设置 → 隐私与安全性 → 定位服务」关掉浏览器的定位权限（防 Wi-Fi 周边定位）；用 Safari 时请关掉 iCloud 专用代理和 HTTP/3。' "$CYAN"
+    (( VERIFY_BAD == 0 ))
+}
+
+set_timezone() {
+    [[ $TIMEZONE == skip ]] && return 0
+    if auto_timezone_on; then
+        if "${SUDO[@]}" defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false; then
+            say '已关闭「根据位置自动设置时区」'
+        else
+            say '没关掉「根据位置自动设置时区」，请在「系统设置 → 通用 → 日期与时间」里手动关掉，不然时区会被改回去' "$YELLOW"
+        fi
+    fi
+    [[ $(current_timezone) == "$TIMEZONE" ]] && { say "时区已经是 $TIMEZONE"; return 0; }
+    "${SUDO[@]}" systemsetup -settimezone "$TIMEZONE" >/dev/null 2>&1 ||
+        "${SUDO[@]}" ln -sf "/var/db/timezone/zoneinfo/$TIMEZONE" /etc/localtime
+    if [[ $(current_timezone) == "$TIMEZONE" ]]; then say "时区已设为 $TIMEZONE"
+    else say "时区没设好，可以之后手动运行 sudo systemsetup -settimezone $TIMEZONE" "$YELLOW"; fi
+}
+set_ntp() {
+    if "${SUDO[@]}" systemsetup -setnetworktimeserver "$NTP_SERVER" >/dev/null 2>&1 &&
+        "${SUDO[@]}" systemsetup -setusingnetworktime on >/dev/null 2>&1; then
+        say "已开启自动对时（${NTP_SERVER}）"
+    else
+        say "自动对时没设好：在「系统设置 → 通用 → 日期与时间」里打开「自动设置时间和日期」，来源填 $NTP_SERVER" "$YELLOW"
+    fi
+}
+disable_ipv6_services() {
+    local s
+    if (( ${#V6_SERVICES[@]} == 0 )); then
+        say '物理网卡的 IPv6 已经关闭（或仅本地链接）'
+        return 0
+    fi
+    for s in "${V6_SERVICES[@]}"; do
+        if "${SUDO[@]}" networksetup -setv6off "$s" >/dev/null 2>&1; then
+            say "已关闭「${s}」的 IPv6（防绕过 Clash 泄露与超时卡顿）"
+        elif "${SUDO[@]}" networksetup -setv6linklocal "$s" >/dev/null 2>&1; then
+            say "已将「${s}」的 IPv6 设为仅本地链接（防公网 IPv6 绕过 Clash）"
+        else
+            say "没关掉「${s}」的 IPv6，请手动运行：sudo networksetup -setv6off '${s}'" "$YELLOW"
+        fi
+    done
+}
+set_dual_exit_network() {
+    local def_svc clash_svc s
+    local -a order=()
+    def_svc=$(service_of "$DEFAULT_IF"); clash_svc=$(service_of "$CLASH_IF")
+    if [[ -z $def_svc || -z $clash_svc ]]; then
+        say "没找到「${DEFAULT_IF}」或「${CLASH_IF}」对应的网络服务，双出口的网络设置要手动做：在「系统设置 → 网络」的服务顺序里把默认出口排第一、Clash 出口排最后。" "$YELLOW"
+        return 0
+    fi
+    order=("$def_svc")
+    while IFS= read -r s; do
+        s=${s#\*}
+        [[ -z $s || $s == "$def_svc" || $s == "$clash_svc" ]] || order+=("$s")
+    done < <(networksetup -listallnetworkservices 2>/dev/null | tail -n +2)
+    order+=("$clash_svc")
+    if "${SUDO[@]}" networksetup -ordernetworkservices "${order[@]}"; then
+        say "双出口：网络服务顺序改为 $(join_by ' > ' "${order[@]}")"
+    else
+        say "没改成网络服务顺序，请在「系统设置 → 网络 → 设定服务顺序」里把「${def_svc}」排第一、「${clash_svc}」排最后" "$YELLOW"
+    fi
+}
+
+main() {
+    local i k dual_text=否
+    local -a names=()
+    if (( EUID == 0 )) && [[ -z $CLASH_DIR ]]; then
+        die '请用普通用户运行，不要加 sudo：配置在你自己的用户目录里，需要管理员的步骤脚本会自己调用 sudo。'
+    fi
+    [[ -f $VERGE_DIR/profiles.yaml ]] || die "找不到 Clash Verge 的配置目录 ${VERGE_DIR}。请先安装 Clash Verge Rev 并至少打开一次。"
+    if (( VERIFY )); then verify; exit $?; fi
+    if (( UPDATE_NODES )); then update_nodes; exit $?; fi
+
+    say '=== Clash Verge 分流配置：安全连接 AI、合理分流、安全连接代理 ===' "$CYAN"
+    (( DRY_RUN )) && say '（演练模式：只生成并检查配置，不改任何东西）' "$YELLOW"
+
+    # 1–2. 选订阅与筛 AI 节点
+    select_subscriptions_and_ai
+
+    # 3. 时区
+    if [[ -z $TIMEZONE ]]; then
+        say ''
+        say "时区要和 AI 节点所在地一致（网站会看到系统时区；现在是 $(current_timezone)）："
+        for i in "${!TZ_IDS[@]}"; do say "  $(( i + 1 )). ${TZ_LABELS[i]}"; done
+        ask_index '选哪个？' "${#TZ_IDS[@]}" 1; TIMEZONE=${TZ_IDS[REPLY_VAL]}
+    fi
+    if [[ $TIMEZONE != skip && ( $TIMEZONE == *..* || ! -f /usr/share/zoneinfo/$TIMEZONE ) ]]; then
+        die "没有这个时区：${TIMEZONE}（用 sudo systemsetup -listtimezones 查，或填 skip）"
+    fi
+
+    # 4. 广告拦截默认开不开
+    [[ -n $ADBLOCK ]] || { ask_choice '广告拦截默认开吗？on / off' off on off; ADBLOCK=$REPLY_VAL; }
+
+    # 5. 双出口
+    if [[ -z $DUAL_EXIT ]]; then
+        say ''
+        say '双出口：电脑同时连着两个网络（比如网线和手机热点）时，可以让流量分开走。只有一个网络就选 no。'
+        say '  split  直连流量走「默认出口」，代理流量（所有节点）走「Clash 出口」，默认出口断网自动切备用（校园网+手机热点省流量首选）'
+        say '  all    开 TUN 时一切经 Clash 从「Clash 出口」出去，关 TUN 时一切走「默认出口」（严格隔离内网首选）'
+        ask_choice '用哪种？no / all / split' no no all split yes; DUAL_EXIT=$REPLY_VAL
+        [[ $DUAL_EXIT == yes ]] && DUAL_EXIT=all
+    fi
+    if [[ $DUAL_EXIT != no ]]; then
+        local def_wired=0 def_wifi=0 kind def_role clash_role lan_if found
+        list_nics
+        if [[ -z $DEFAULT_IF || -z $CLASH_IF ]]; then
+            (( ${#NIC_DEV[@]} >= 2 )) || die "双出口需要两块物理网卡，这台电脑只找到 ${#NIC_DEV[@]} 块。"
+            say '物理网卡：'
+            for i in "${!NIC_DEV[@]}"; do
+                if [[ ${NIC_PORT[i]} == Wi-Fi* ]]; then kind=无线; (( def_wifi )) || def_wifi=$(( i + 1 ))
+                else kind=有线; (( def_wired )) || def_wired=$(( i + 1 )); fi
+                say "  $(( i + 1 )). ${NIC_DEV[i]}（${NIC_PORT[i]}，${kind}，$(nic_status "${NIC_DEV[i]}")）"
+            done
+            (( def_wired )) || def_wired=1; (( def_wifi )) || def_wifi=2
+            (( def_wifi != def_wired )) || def_wifi=$(( def_wired == 1 ? 2 : 1 ))
+            if [[ $DUAL_EXIT == all ]]; then def_role='关 TUN 时一切走它' clash_role='开 TUN 时一切走它'
+            else def_role='直连流量和关 TUN 时都走它' clash_role='代理流量（所有节点）走它'; fi
+            [[ -n $DEFAULT_IF ]] || { ask_index "哪块网卡做「默认出口」（${def_role}）？" "${#NIC_DEV[@]}" "$def_wired"; DEFAULT_IF=${NIC_DEV[REPLY_VAL]}; }
+            [[ -n $CLASH_IF ]] || { ask_index "哪块网卡做「Clash 出口」（${clash_role}）？" "${#NIC_DEV[@]}" "$def_wifi"; CLASH_IF=${NIC_DEV[REPLY_VAL]}; }
+        fi
+        ifconfig "$DEFAULT_IF" >/dev/null 2>&1 && ifconfig "$CLASH_IF" >/dev/null 2>&1 || die "找不到网卡「${DEFAULT_IF}」或「${CLASH_IF}」。"
+        [[ $DEFAULT_IF != "$CLASH_IF" ]] || die '默认出口和 Clash 出口不能是同一块网卡。'
+        if [[ $DUAL_EXIT == all ]]; then lan_if=$CLASH_IF; else lan_if=$DEFAULT_IF; fi
+        if [[ -z $LAN_DNS ]]; then
+            found=$(detect_dns "$lan_if")
+            if [[ -n $found ]]; then ask "局域网域名用的 DNS（从「${lan_if}」读到的，回车确认）" "$found"
+            else ask "没读到「${lan_if}」的 DNS。运行 ipconfig getpacket ${lan_if}，把 domain_name_server 那一项填在这里" ''; fi
+            LAN_DNS=$REPLY_VAL
+        fi
+        local re_ip='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+        [[ $LAN_DNS =~ $re_ip ]] || die "局域网 DNS「${LAN_DNS}」不是 IPv4 地址。"
+    fi
+
+    # 系统设置里哪些要改：和现在一样的不动，一样都不用改就不要管理员密码
+    local need_tz=0 need_ntp=0 need_v6=0 cur_ntp
+    cur_ntp=$(current_ntp)
+    collect_ipv6_services
+    if (( ! SKIP_SYSTEM )); then
+        [[ $TIMEZONE != skip ]] && { [[ $(current_timezone) != "$TIMEZONE" ]] || auto_timezone_on; } && need_tz=1
+        [[ $cur_ntp != "$NTP_SERVER" ]] && need_ntp=1
+        (( ${#V6_SERVICES[@]} )) && need_v6=1
+    fi
+
+    # 汇总
+    for i in "${CHOSEN[@]}"; do names+=("${SUB_NAME[i]}"); done
+    say ''
+    say '=== 将要做的事 ===' "$CYAN"
+    say "  订阅：$(join_by '、' "${names[@]}")"
+    [[ $DUAL_EXIT == all ]] && dual_text="all（开 TUN 时一切走 ${CLASH_IF}，关 TUN 走 ${DEFAULT_IF}；局域网 DNS ${LAN_DNS}）"
+    [[ $DUAL_EXIT == split ]] && dual_text="split（直连走 ${DEFAULT_IF}，代理走 ${CLASH_IF}；局域网 DNS ${LAN_DNS}）"
+    say "  时区：${TIMEZONE}；广告拦截默认：${ADBLOCK}；双出口：$dual_text"
+    if (( SKIP_SYSTEM )); then say '  系统设置：按 --skip-system 不动'
+    else
+        local -a sys_text=()
+        (( need_tz )) && sys_text+=("时区（现在 $(current_timezone)$(auto_timezone_on && echo '，开着自动设置时区')）")
+        (( need_ntp )) && sys_text+=("对时服务器（现在 ${cur_ntp:-没设}，改成 ${NTP_SERVER}）")
+        (( need_v6 )) && sys_text+=("关闭物理网卡 IPv6（$(join_by '、' "${V6_SERVICES[@]}")）")
+        [[ $DUAL_EXIT != no ]] && sys_text+=('双出口网络服务顺序')
+        if (( ${#sys_text[@]} )); then say "  系统设置要改：$(join_by '、' "${sys_text[@]}")"; else say '  系统设置：时区、对时和 IPv6 都已经是要的设置，不用改'; fi
+    fi
+    if (( ! DRY_RUN && ! YES )); then
+        say '  执行时需要先退出 Clash Verge；退出期间 TUN 会断开，所有流量（包括 AI）都会直连。' "$YELLOW"
+        ask_choice '确认开始？y / n' y yes no
+        [[ $REPLY_VAL == yes ]] || { say '已取消，什么都没改。'; exit 0; }
+    fi
+
+    # 生成两份配置并用内核检查（--dry-run 在此结束退出）
+    APP=$(find_app)
+    build_and_validate_profiles
+
+    # 退出 Clash Verge 前先确认 config.yaml 格式与管理员权限，免得输密码或报错时一直断着代理
+    if grep -Eq '^tun:[[:space:]]*[{][[:space:]]*[^}[:space:]]' "$VERGE_DIR/config.yaml" 2>/dev/null; then
+        die 'config.yaml 里的 tun 是单行写法，脚本没法安全修改：先在 Clash Verge 的 TUN 设置里改一项再改回来（让它重新保存），然后重新运行。什么都没改。'
+    fi
+    SUDO=()
+    if (( need_tz || need_ntp || need_v6 )) || [[ $DUAL_EXIT != no && $SKIP_SYSTEM == 0 ]]; then
+        if (( EUID != 0 )); then
+            say '改时区、对时、关闭物理网卡 IPv6（或双出口网络顺序）需要管理员权限，下面可能要你输入开机密码。'
+            sudo -v || die '没拿到管理员权限，什么都没改。只想改 Clash 就加 --skip-system。'
+            SUDO=(sudo)
+        fi
+    fi
+
+    # 趁 Clash Verge 还开着预放规则集，然后退出（或等待退出）Clash Verge
+    download_missing_rulesets
+    wait_or_quit_clash
+
+    # 备份
+    local backup; backup="$VERGE_DIR/setup-backup-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$backup/profiles" || die "建不了备份目录 ${backup}，什么都没改。"
+    for k in config.yaml verge.yaml profiles.yaml; do
+        [[ -f $VERGE_DIR/$k ]] && { cp -p "$VERGE_DIR/$k" "$backup/" || die "备份 $k 失败，什么都没改。"; }
+    done
+    [[ -f $VERGE_DIR/profiles/Merge.yaml ]] && { cp -p "$VERGE_DIR/profiles/Merge.yaml" "$backup/profiles/" || die '备份 Merge.yaml 失败，什么都没改。'; }
+    {
+        echo "# 时区"; current_timezone
+        echo "# 根据位置自动设置时区（1 = 开）"; defaults read /Library/Preferences/com.apple.timezone.auto Active 2>/dev/null
+        echo "# /etc/ntp.conf"; cat /etc/ntp.conf 2>/dev/null
+        echo "# 网络服务顺序"; networksetup -listnetworkserviceorder 2>/dev/null
+        for k in "${PHYS_SERVICES[@]}"; do
+            echo "# 网络服务「${k}」"; networksetup -getinfo "$k" 2>/dev/null
+        done
+        echo "# 网卡地址"; ifconfig 2>/dev/null
+        echo "# 路由"; netstat -rn 2>/dev/null
+    } > "$backup/system-state.txt" 2>&1
+    say "已备份到 $backup" "$GREEN"
+
+    # 系统设置
+    if (( SKIP_SYSTEM )); then
+        say '按 --skip-system 跳过时区、对时和网络设置' "$YELLOW"
+    else
+        if (( need_tz )); then set_timezone; elif [[ $TIMEZONE != skip ]]; then say "时区已经是 $TIMEZONE"; fi
+        if (( need_ntp )); then set_ntp; else say "对时服务器已经是 $NTP_SERVER"; fi
+        disable_ipv6_services
+        if [[ $DUAL_EXIT != no ]]; then set_dual_exit_network; fi
+    fi
+
+    # Clash Verge 基础设置：config.yaml（macOS 上用 mixed 栈）
+    load_lines "$VERGE_DIR/config.yaml"
+    set_top_key mode rule
+    set_top_key ipv6 false
+    set_tun_key stack mixed
+    set_tun_key auto-route true
+    set_tun_key strict-route true
+    set_tun_list dns-hijack any:53 'tcp://any:53'
+    if [[ $DUAL_EXIT == all ]]; then set_tun_key auto-detect-interface false; else set_tun_key auto-detect-interface true; fi
+    save_lines "$VERGE_DIR/config.yaml" || die '写 config.yaml 失败。'
+
+    # 写入 verge.yaml、Merge.yaml、组合配置、安全直连并按需重开 Clash Verge
+    write_verge_and_profiles "$backup"
 
     say ''
     say '=== 配置完成，接下来请手动做三件事 ===' "$GREEN"
