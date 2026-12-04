@@ -52,11 +52,17 @@ rule-providers:
 rules:
   # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
   - GEOSITE,google,REJECT
+  - GEOSITE,youtube,REJECT
+  - GEOSITE,google-cn,REJECT
+  - GEOSITE,googlefcm,REJECT
+  - GEOSITE,google-gemini,REJECT
+  - GEOSITE,google-deepmind,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
   - RULE-SET,ai-exclude,{{SAFE_TARGET}}
   - RULE-SET,ai-list,REJECT
   - GEOSITE,category-ai-!cn,REJECT
+  - GEOIP,google,REJECT,no-resolve
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
@@ -83,6 +89,11 @@ dns:
     'rule-set:ai-exclude': {{SAFE_DNS}}
     # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
     'geosite:google': 'rcode://refused'
+    'geosite:youtube': 'rcode://refused'
+    'geosite:google-cn': 'rcode://refused'
+    'geosite:googlefcm': 'rcode://refused'
+    'geosite:google-gemini': 'rcode://refused'
+    'geosite:google-deepmind': 'rcode://refused'
     'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
     'rule-set:ai-list': 'rcode://refused'

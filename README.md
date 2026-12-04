@@ -26,7 +26,7 @@
      bash setup-clash-ai.sh
      ```
 
-3. **选节点、开 TUN**：打开 Clash Verge，在代理页**给 AI 组选一个节点**（AI 组默认是「拒绝」，不选的话 AI 打不开）；「其他」组选一个能正常用 Google 的节点，Gemini 跟着它走。再回首页打开 TUN（虚拟网卡模式）。
+3. **选节点、开 TUN**：打开 Clash Verge，在代理页**给 AI 组选一个节点**（AI 组默认是「拒绝」，不选的话 AI 与 Google 全系都打不开）；「其他」组选日常代理节点即可（Google / Gemini 与 Cloudflare 验证码已归入 AI 组，「其他」组选香港等低倍率节点也不影响 AI）。再回首页打开 TUN（虚拟网卡模式）。
 
 **怎么算配好**：再运行一次脚本，Windows 加 `-Verify`，macOS / Linux 加 `--verify`，结果里没有「失败」就算配好。要用浏览器访问 AI 的，再按[浏览器防泄露](#浏览器防泄露)设置一下。
 
@@ -46,9 +46,9 @@ flowchart LR
         direction LR
         P1["所有程序"] --> M["Mihomo 虚拟网卡"]
         M --> R{"按规则分流"}
-        R -->|"Google 以外的 AI 服务<br/>及其登录、验证码、遥测"| AI["AI 层<br/>选定的支持 AI 的节点"]
+        R -->|"Google 全系、AI 服务<br/>Cloudflare 验证码、KYC 及遥测"| AI["AI 层<br/>选定的支持 AI 的节点"]
         R -->|"国内、局域网"| DIRECT["直连"]
-        R -->|"其余网站，包括整个 Google"| OTHER["其他层节点"]
+        R -->|"其余境外网站"| OTHER["其他层节点"]
     end
     subgraph OFF["TUN 关"]
         direction LR
@@ -58,15 +58,15 @@ flowchart LR
 
 | 策略组 | 管什么 |
 | --- | --- |
-| AI | Google 以外的 AI 服务、海外身份核验（KYC），以及它们的登录、验证码、支付与遥测。第一项是「拒绝」，后面只列支持 AI 的地区的节点；选中的节点不见了就断开，不会悄悄换出口 |
-| 其他 | 其余需要代理的网站，包括整个 Google（Gemini 也在内），所以要选一个能正常用 Google 的节点 |
-| DNS | Clash 自己查境外域名时用哪个节点。默认跟「其他」走，也可以单独选 |
+| AI | Google 全系（含 Gemini、AI Studio、Antigravity、YouTube、Google 登录）、其他所有 AI 服务、Cloudflare Turnstile（`challenges.cloudflare.com`）、海外身份核验（KYC），以及配套登录、支付与遥测。第一项是「拒绝」，后面只列支持 AI 的地区的节点；选中的节点不见了就断开，不会悄悄换出口 |
+| 其他 | 其余需要代理的日常境外网站（GitHub、HuggingFace、Telegram、必应搜索等），选低倍率或就近节点即可 |
+| DNS | Clash 自己查普通境外域名时用哪个节点。默认跟「其他」走，也可以单独选（Google 与 AI 域名的解析固定走 AI 层） |
 | GLOBAL | 首页切到「全局」时用。默认跟「其他」走，选 AI 就一切走 AI 节点 |
 | 广告拦截 | 开关：PASS = 关（默认），REJECT = 开 |
 
-- **规则**：精准拒绝境外与高风控服务（Google / AI / KYC / 必应 / 代理列表）的 HTTP/3（QUIC），配合内核 `QUIC` SNI 嗅探（连走国内 IP 的 Google QUIC 也一并拦下强制回退普通 HTTPS），同时**放行国内直连应用与局域网的原生 QUIC**（不误伤腾讯会议、微信视频、B 站等）；把 Google 整个交给「其他」层，再把 AI 规则交给 AI 层——细分为 `ai-core`（Claude / Character.AI / Suno / 必应 Copilot 接口，以及 Persona、SheerID、Onfido、Veriff、Jumio 等海外 KYC 身份核验，防认证跳出口）和 `ai-auth`（Turnstile / hCaptcha / Arkose 验证码、Apple ID、Stripe 与前端遥测），配合 MetaCubeX 的 AI 列表、内置 `GEOSITE,category-ai-!cn` 离线兜底和 Anthropic IP 段；同时用 `ai-exclude` 把 HuggingFace、Ollama、ComfyUI 等动辄数 GB 且不锁账号地区的模型仓库改送到「其他」层（避免跑空高倍率 AI 节点流量，切「安全直连」时也不误杀 Ollama 等直连源）。其余按 Loyalsoldier 的规则：国内和局域网直连（带内置 `private` 离线兜底），境外走「其他」，挂代理时必应也整个走「其他」。
+- **规则**：精准拒绝境外与高风控服务（Cloudflare 验证 / Google 全系 / AI / KYC / 必应 / 代理列表）的 HTTP/3（QUIC），配合内核 `QUIC` SNI 嗅探（连走国内 IP 的 Google QUIC 也一并拦下强制回退普通 HTTPS），同时**放行国内直连应用与局域网的原生 QUIC**（不误伤腾讯会议、微信视频、B 站等）；把 `challenges.cloudflare.com` 与 Google 所有策略（`GEOSITE` 全子分类、核心域名与 `GEOIP,google`）连同 AI 规则一并交给 AI 层——细分为 `ai-core`（Google 核心域名、Claude / Character.AI / Suno / 必应 Copilot 接口，以及 Persona、SheerID、Onfido、Veriff、Jumio 等海外 KYC 身份核验，防认证跳出口）和 `ai-auth`（Turnstile / hCaptcha / Arkose 验证码、Apple ID、Stripe 与前端遥测），配合 MetaCubeX 的 AI 列表、内置 `GEOSITE,category-ai-!cn` 离线兜底以及 Google / Anthropic IP 段兜底；同时用 `ai-exclude` 把 HuggingFace、Ollama、ComfyUI 等动辄数 GB 且不锁账号地区的模型仓库改送到「其他」层（避免跑空高倍率 AI 节点流量，切「安全直连」时也不误杀 Ollama 等直连源）。其余按 Loyalsoldier 的规则：国内和局域网直连（带内置 `private` 离线兜底），其余境外与必应搜索走「其他」。
 - **为什么用 `type: inline` 内联订阅节点**：Clash Verge Rev 2.5.10+ 在服务模式下会把运行配置拷进独立沙盒目录（如 Linux `/var/lib/clash-verge-service/users/<uid>/runtime`、Windows `C:\ProgramData\clash-verge-service`）并开启 Mihomo `SAFE_PATHS` 校验，但不会把本地 `./profiles/*.yaml` 一并拷入沙盒，导致传统 `type: file` 引用订阅文件在启动内核时因路径不存在或越界而失败（界面自带语法检查因为跑在用户目录，还会误报通过）。脚本改为提取订阅里的 `proxies:` 节点以 `type: inline` 内联进「组合配置」，仍完整保留前缀、倍率信息过滤与双出口网卡绑定，0ms 离线加载且彻底免疫服务沙盒限制。
-- **为什么 Google 整个走「其他」**：Gemini、AI Studio、Google 登录都算在内。Google 按账号判断地区，同一个账号的请求要从同一个出口出去。上游还把 Google 和必应一部分国内能连的域名放进了直连，这些请求带着账号 Cookie，会让对方看到你的真实 IP，把账号当成在国内。
+- **为什么 Google 全系与 `challenges.cloudflare.com` 全部进 AI 组**：Gemini、AI Studio、Antigravity、第三方 AI 网站的 Google 快捷登录以及 Cloudflare Turnstile 过盾验证都会校验请求出口 IP 的一致性。Google 还按整个账号判断地区，且上游规则把部分国内能连的 Google 域名放进了直连（带着 Cookie 会暴露真实 IP）。把 Google 所有策略（域名、DNS 与 IP 段）和 `challenges.cloudflare.com` 统一锁进 AI 组，既保证所有 AI 服务、过盾验证和 Google 账号始终共用同一个干净出口，也让「其他」组可以自由选香港等低延迟低倍率节点。
 - **DNS**：用 fake-ip。走代理的域名由节点在远端解析，所以 AI 域名的解析也是从 AI 节点发出的。Clash 自己要查的部分：国内域名直连阿里 / 腾讯的加密 DNS，其余经 DNS 层节点查 Cloudflare / Google。DNS 只监听本机。
 - **时区**：设成和 AI 节点所在地一致，并开启自动对时。
 - **「安全直连」配置（不挂代理时防泄露）**：脚本会同时生成一份本地「安全直连」配置。离开校园网、热点关闭或不想消耗代理流量时，**不要切到 Clash Verge 首页的「直连（Direct）」模式**（Mihomo 的 Direct 模式会跳过所有规则，导致浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI）；保持首页为「规则」模式并开着 TUN，到「订阅」页点一下「安全直连」，即可在 DNS 与连接两层把 AI 本体、海外 KYC（Persona / SheerID 等）、Google 全系和必应 Copilot 接口直接 `REJECT`，同时**放行国内必应搜索（`cn.bing.com`）以及日常网站的验证码 / Apple ID / Stripe**（配过双出口时也会自动在两块网卡间无感切换）。要用代理时再点回「组合配置」。
@@ -243,10 +243,10 @@ Clash 出口是 Wi-Fi 时，它断开后可能自动连上别的已保存网络�
 | 某个程序在 TUN 下连不上，或者登录、通话异常 | 它可能必须拿到真实 IP，把它的域名加进 `fake-ip-filter` |
 | 刚切换完 DNS 层或 AI 层的节点 | DNS 可能还会沿用旧连接一小会儿，重新激活一下配置 |
 | 打开广告拦截后个别网页异常 | 切回 PASS |
-| Gemini 提示地区不支持，或者打不开 | Gemini 跟着「其他」层走。先确认 TUN 开着，再跑验证看「Google 认定的地区」，「其他」层别选香港这类不支持的地区。有的机场的节点被 Google 限制，地区对了也用不了，换一家机场的节点试试。以前在 TUN 关着时访问过 Gemini 的，清掉 google.com 的网站数据再登录 |
+| Gemini 提示地区不支持，或者打不开 | Gemini 与 Google 全系跟着 AI 层走。先确认 TUN 开着，再跑验证看「Google 认定的地区」。有的机场节点 IP 被 Google 标记了「送中」（地区显示 CN / HK），在 AI 组换一个「Google 认定的地区」正常的支持节点即可。以前在 TUN 关着时访问过 Gemini 的，清掉 google.com 的网站数据再登录 |
 | 无论切什么节点都很卡，或 Google 仍显示中国 / 当前城市 | 先跑一次 `--verify` / `-Verify` 重点看五项：① 物理网卡是否还留着公网 IPv6 / IPv6 默认路由 / IPv6 DNS（会绕过 IPv4 TUN 一边撞墙超时一边泄露真实城市）；② 浏览器是否关了 HTTP/3（QUIC）、安全 DNS（DoH）与 WebRTC；③ 系统时间是否准确（双系统切回常歪几小时导致 DoH 与节点握手失败）；④ macOS 的 TUN 栈是否为 `mixed`、系统 DNS 是否真的拿到 `198.18.x.x`；⑤ 看 Google 搜索页底部的来源小字：「根据你的设备」= 在 macOS 定位服务里关掉浏览器权限，「根据你的 IP 地址」= 排查 IPv6 / DNS / WebRTC 泄露，「根据你过去的活动记录」= 账号在手机等设备上留下的历史定位 |
 | 开着 TUN 时，有的局域网工具、Docker / Podman 容器网桥或其他 VPN 用不了 | `strict-route` 会拦截不经 Clash TUN 的转发连接，用它们时先关 TUN（或在 TUN 设置里按需加 `route-exclude-address`） |
-| Google 的大流量（YouTube、Chrome 和安卓更新）也走代理 | 这是为了不让 Google 看到真实 IP；在意流量的话，给「其他」层选一个能用 Google 的低倍率节点 |
+| Google 的大流量（YouTube、Chrome 和安卓更新）也走 AI 层 | 这是为了让整个 Google 账号与 Gemini / AI Studio 保持同一出口 IP、不暴露真实地区；在意流量的话，给 AI 组选流量充裕或低倍率的干净节点 |
 
 ## 维护与构建
 

@@ -25,6 +25,25 @@ rule-providers:
     type: inline
     behavior: classical
     payload:
+      # Google 全系核心域名与 .google 专属顶级域（配合下方 GEOSITE / GEOIP 策略全量进 AI 组）
+      - DOMAIN-SUFFIX,google
+      - DOMAIN-SUFFIX,google.com
+      - DOMAIN-SUFFIX,googleapis.com
+      - DOMAIN-SUFFIX,googleusercontent.com
+      - DOMAIN-SUFFIX,gstatic.com
+      - DOMAIN-SUFFIX,youtube.com
+      - DOMAIN-SUFFIX,youtu.be
+      - DOMAIN-SUFFIX,ytimg.com
+      - DOMAIN-SUFFIX,googlevideo.com
+      - DOMAIN-SUFFIX,ggpht.com
+      - DOMAIN-SUFFIX,gvt1.com
+      - DOMAIN-SUFFIX,gvt2.com
+      - DOMAIN-SUFFIX,1e100.net
+      - DOMAIN-SUFFIX,recaptcha.net
+      - DOMAIN-SUFFIX,gmail.com
+      - DOMAIN-SUFFIX,g.co
+      - DOMAIN-SUFFIX,goo.gl
+      - DOMAIN-SUFFIX,deepmind.com
       # Claude / Anthropic
       - DOMAIN-SUFFIX,anthropic.com
       - DOMAIN-SUFFIX,claude.ai
@@ -105,11 +124,17 @@ rule-providers:
 rules:
   # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
   - GEOSITE,google,REJECT
+  - GEOSITE,youtube,REJECT
+  - GEOSITE,google-cn,REJECT
+  - GEOSITE,googlefcm,REJECT
+  - GEOSITE,google-gemini,REJECT
+  - GEOSITE,google-deepmind,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
   - RULE-SET,ai-exclude,DIRECT
   - RULE-SET,ai-list,REJECT
   - GEOSITE,category-ai-!cn,REJECT
+  - GEOIP,google,REJECT,no-resolve
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
@@ -187,6 +212,11 @@ dns:
     'rule-set:ai-exclude': ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
     # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
     'geosite:google': 'rcode://refused'
+    'geosite:youtube': 'rcode://refused'
+    'geosite:google-cn': 'rcode://refused'
+    'geosite:googlefcm': 'rcode://refused'
+    'geosite:google-gemini': 'rcode://refused'
+    'geosite:google-deepmind': 'rcode://refused'
     'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
     'rule-set:ai-list': 'rcode://refused'

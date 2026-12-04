@@ -435,14 +435,18 @@ function Invoke-Verify {
             if (-not $c) { Mark '失败' 'Claude 走 AI 节点' '没有响应：AI 组是不是还停在「拒绝」？' }
             elseif ($c.loc -in 'CN', 'HK', 'MO', 'RU', 'IR', 'KP') { Mark '失败' 'Claude 走 AI 节点' "出口 $($c.ip) 在 $($c.loc)，这个地区不支持 AI" }
             else { Mark '通过' 'Claude 走 AI 节点' "出口 $($c.ip)，地区 $($c.loc)" }
-            $o = Trace 'https://www.cloudflare.com/cdn-cgi/trace'
-            if ($o) { Mark '信息' '其他网站的出口' "$($o.ip)，地区 $($o.loc)（应是「其他」层所选节点）"; Check-ClockSkew $o } else { Mark '失败' '其他网站的出口' '没有响应' }
-            # Google 的请求全部走「其他」层，Google 按它认定的地区决定 Gemini 能不能用
+            $cfChal = Trace 'https://challenges.cloudflare.com/cdn-cgi/trace'
+            if (-not $cfChal) { Mark '失败' 'Cloudflare 验证码走 AI 节点' '没有响应：AI 组是不是还停在「拒绝」？' }
+            elseif ($cfChal.loc -in 'CN', 'HK', 'MO', 'RU', 'IR', 'KP') { Mark '失败' 'Cloudflare 验证码走 AI 节点' "出口 $($cfChal.ip) 在 $($cfChal.loc)，未走支持 AI 的节点" }
+            else { Mark '通过' 'Cloudflare 验证码走 AI 节点' "出口 $($cfChal.ip)，地区 $($cfChal.loc)" }
+            # Google 全系（包括 Gemini、AI Studio、YouTube、登录等）全部走 AI 层
             $yt = (curl.exe -s -m 15 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36' -H 'Accept-Language: en-US' https://www.youtube.com/) -join ''
             $gl = [regex]::Match($yt, '"GL":"([A-Z]{2})"').Groups[1].Value
             if (-not $gl) { Mark '跳过' 'Google 认定的地区' '没取到（YouTube 没有响应）' }
-            elseif ($gl -in 'CN', 'HK', 'MO') { Mark '失败' 'Google 认定的地区' "Google 认为你在 $gl，Gemini 等 Google AI 可能用不了：给「其他」层换一个支持 AI 的地区的节点" }
-            else { Mark '通过' 'Google 认定的地区' "$gl（Google 的请求都走「其他」层）" }
+            elseif ($gl -in 'CN', 'HK', 'MO') { Mark '失败' 'Google 认定的地区' "Google 认为你在 $gl，Gemini 等 Google AI 可能用不了：给 AI 组换一个未被 Google 送中的节点" }
+            else { Mark '通过' 'Google 认定的地区' "$gl（Google 全系均走 AI 层）" }
+            $o = Trace 'https://www.cloudflare.com/cdn-cgi/trace'
+            if ($o) { Mark '信息' '其他网站的出口' "$($o.ip)，地区 $($o.loc)（应是「其他」层所选节点）"; Check-ClockSkew $o } else { Mark '失败' '其他网站的出口' '没有响应' }
             $d = curl.exe -s -m 12 https://myip.ipip.net
             if ($d) { Mark '信息' '国内网站直连' ($d.Trim()) } else { Mark '失败' '国内网站直连' '没有响应' }
             $a = Resolve-DnsName claude.ai -Type A -Server 223.5.5.5 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue | Where-Object Type -eq 'A' | Select-Object -First 1
@@ -539,6 +543,25 @@ $SharedRulesAndDns = @{
     type: inline
     behavior: classical
     payload:
+      # Google 全系核心域名与 .google 专属顶级域（配合下方 GEOSITE / GEOIP 策略全量进 AI 组）
+      - DOMAIN-SUFFIX,google
+      - DOMAIN-SUFFIX,google.com
+      - DOMAIN-SUFFIX,googleapis.com
+      - DOMAIN-SUFFIX,googleusercontent.com
+      - DOMAIN-SUFFIX,gstatic.com
+      - DOMAIN-SUFFIX,youtube.com
+      - DOMAIN-SUFFIX,youtu.be
+      - DOMAIN-SUFFIX,ytimg.com
+      - DOMAIN-SUFFIX,googlevideo.com
+      - DOMAIN-SUFFIX,ggpht.com
+      - DOMAIN-SUFFIX,gvt1.com
+      - DOMAIN-SUFFIX,gvt2.com
+      - DOMAIN-SUFFIX,1e100.net
+      - DOMAIN-SUFFIX,recaptcha.net
+      - DOMAIN-SUFFIX,gmail.com
+      - DOMAIN-SUFFIX,g.co
+      - DOMAIN-SUFFIX,goo.gl
+      - DOMAIN-SUFFIX,deepmind.com
       # Claude / Anthropic
       - DOMAIN-SUFFIX,anthropic.com
       - DOMAIN-SUFFIX,claude.ai
@@ -716,7 +739,7 @@ rule-providers:
     type: inline
     behavior: classical
     payload:
-      - DOMAIN,challenges.cloudflare.com
+      - DOMAIN-SUFFIX,challenges.cloudflare.com
       - DOMAIN-SUFFIX,hcaptcha.com
       - DOMAIN-SUFFIX,arkoselabs.com
       - DOMAIN-SUFFIX,funcaptcha.com
@@ -803,12 +826,18 @@ rule-providers:
     proxy: 其他
 
 rules:
-  # 境外与高风控服务（Google / AI / KYC / 必应 / 代理列表）禁掉 HTTP/3（QUIC），强制改用普通 HTTPS（配合下方 QUIC 嗅探，走国内 IP 的 Google QUIC 也会被拦下）；国内直连应用正常放行 QUIC。
+  # 境外与高风控服务（Cloudflare 验证 / Google 全系 / AI / KYC / 必应 / 代理列表）禁掉 HTTP/3（QUIC），强制改用普通 HTTPS（配合下方 QUIC 嗅探，走国内 IP 的 Google QUIC 也会被拦下）；国内直连应用正常放行 QUIC。
   # 注意：TUN 对 UDP 的 REJECT 不会回 ICMP 拒绝包，浏览器访问境外网站前仍建议顺手关掉 QUIC，避免首包等待回退。
-  - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,google),(RULE-SET,ai-core),(RULE-SET,ai-auth),(GEOSITE,anthropic),(RULE-SET,ai-list),(GEOSITE,category-ai-!cn),(IP-CIDR,160.79.104.0/21,no-resolve),(IP-CIDR6,2607:6bc0::/32,no-resolve),(IP-ASN,399358,no-resolve),(DOMAIN-SUFFIX,bing.com),(RULE-SET,loyal-proxy)))),REJECT
-  # Google 整个走「其他」，包括 Gemini、AI Studio 和 Google 登录：Google 按账号判断地区，同一个账号的请求要从同一个出口出去；
-  # 上游还把 Google 一部分国内能连的域名放进了直连，会带着账号 Cookie 暴露真实 IP。所以「其他」层要选一个能正常用 Google 的节点。
-  - GEOSITE,google,其他
+  - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((DOMAIN-SUFFIX,challenges.cloudflare.com),(GEOSITE,google),(GEOSITE,youtube),(GEOSITE,google-cn),(GEOSITE,googlefcm),(GEOSITE,google-gemini),(GEOSITE,google-deepmind),(GEOIP,google,no-resolve),(RULE-SET,ai-core),(RULE-SET,ai-auth),(GEOSITE,anthropic),(RULE-SET,ai-list),(GEOSITE,category-ai-!cn),(IP-CIDR,160.79.104.0/21,no-resolve),(IP-CIDR6,2607:6bc0::/32,no-resolve),(IP-ASN,399358,no-resolve),(DOMAIN-SUFFIX,bing.com),(RULE-SET,loyal-proxy)))),REJECT
+  # Cloudflare Turnstile 验证码与 Google 所有策略全部走 AI 组：包括 Gemini、AI Studio、Antigravity、YouTube 和 Google 登录，
+  # 保证过盾验证、Google 账号 Cookie 与所有 AI 服务始终从同一个支持 AI 的出口出去（同时防止上游把国内可达的 Google 域名放进直连暴露真实 IP）。
+  - DOMAIN-SUFFIX,challenges.cloudflare.com,AI
+  - GEOSITE,google,AI
+  - GEOSITE,youtube,AI
+  - GEOSITE,google-cn,AI
+  - GEOSITE,googlefcm,AI
+  - GEOSITE,google-gemini,AI
+  - GEOSITE,google-deepmind,AI
   # AI 层：自己写的 AI + KYC 清单与配套验证清单最先匹配，不依赖上游。
   - RULE-SET,ai-core,AI
   - RULE-SET,ai-auth,AI
@@ -817,7 +846,8 @@ rules:
   - RULE-SET,ai-exclude,其他
   - RULE-SET,ai-list,AI
   - GEOSITE,category-ai-!cn,AI
-  # Anthropic 的 IP 段兜底：域名规则失效时的最后一道防线。
+  # Google 与 Anthropic 的 IP 段兜底：不经域名直连 IP 或域名规则失效时的最后一道防线。
+  - GEOIP,google,AI,no-resolve
   - IP-CIDR,160.79.104.0/21,AI,no-resolve
   - IP-CIDR6,2607:6bc0::/32,AI,no-resolve
   - IP-ASN,399358,AI,no-resolve
@@ -856,7 +886,14 @@ dns:
   # DNS 规则表（从上往下匹配）
   nameserver-policy:
     'rule-set:ai-exclude': ['https://1.1.1.1/dns-query#DNS', 'https://8.8.8.8/dns-query#DNS']
-    # 1. AI 本体、KYC、配套登录验证 → AI 层节点
+    # 1. Cloudflare 验证码、Google 全系、AI 本体、KYC、配套登录验证 → AI 层节点
+    '+.challenges.cloudflare.com': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:google': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:youtube': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:google-cn': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:googlefcm': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:google-gemini': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
+    'geosite:google-deepmind': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-core': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'rule-set:ai-auth': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
     'geosite:anthropic': ['https://1.1.1.1/dns-query#AI', 'https://8.8.8.8/dns-query#AI']
@@ -928,11 +965,17 @@ rule-providers:
 rules:
   # 高风控项一律 REJECT（含 TCP 与经 QUIC 嗅探识别的 UDP 443）：防止不挂代理时浏览器后台请求带着 Cookie 用真实 IP 连上 Google / AI / KYC；国内直连应用的 QUIC 正常放行。
   - GEOSITE,google,REJECT
+  - GEOSITE,youtube,REJECT
+  - GEOSITE,google-cn,REJECT
+  - GEOSITE,googlefcm,REJECT
+  - GEOSITE,google-gemini,REJECT
+  - GEOSITE,google-deepmind,REJECT
   - RULE-SET,ai-core,REJECT
   - GEOSITE,anthropic,REJECT
   - RULE-SET,ai-exclude,{{SAFE_TARGET}}
   - RULE-SET,ai-list,REJECT
   - GEOSITE,category-ai-!cn,REJECT
+  - GEOIP,google,REJECT,no-resolve
   - IP-CIDR,160.79.104.0/21,REJECT,no-resolve
   - IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve
   - IP-ASN,399358,REJECT,no-resolve
@@ -959,6 +1002,11 @@ dns:
     'rule-set:ai-exclude': {{SAFE_DNS}}
     # 高风控域名在 DNS 层也直接拒绝解析，杜绝任何上游 DNS 泄露
     'geosite:google': 'rcode://refused'
+    'geosite:youtube': 'rcode://refused'
+    'geosite:google-cn': 'rcode://refused'
+    'geosite:googlefcm': 'rcode://refused'
+    'geosite:google-gemini': 'rcode://refused'
+    'geosite:google-deepmind': 'rcode://refused'
     'rule-set:ai-core': 'rcode://refused'
     'geosite:anthropic': 'rcode://refused'
     'rule-set:ai-list': 'rcode://refused'
@@ -1400,8 +1448,8 @@ try {
     if (-not $ClashDir -and (Get-MihomoGroupNow 'AI')) { Say '  1. Clash Verge 已经在用「组合配置」。' }
     elseif (-not $ClashDir -and (Get-Process -Name 'clash-verge' -ErrorAction SilentlyContinue)) { Say '  1. Clash Verge 在运行：到「订阅」页确认「组合配置」是当前配置（没有的话点一下它）。' }
     else { Say '  1. 打开 Clash Verge（会自动启用「组合配置」）。' }
-    Say '  2. 马上到「代理」页，在 AI 组里选一个节点（AI 组默认是「拒绝」，不选的话 AI 服务都连不上）。'
-    Say '     「其他」组也要选好：Google（包括 Gemini）都走它，选一个在支持 Gemini 的地区、能正常打开 Google 的节点。'
+    Say '  2. 马上到「代理」页，在 AI 组里选一个节点（AI 组默认是「拒绝」，不选的话 AI 与 Google 全系都连不上）。'
+    Say '     「其他」组选日常代理节点即可（Google / Gemini 与 Cloudflare 验证码已归入 AI 组，「其他」组选低倍率或香港节点也不影响 AI）。'
     if (-not $ClashDir -and $tunNow -and $tunNow.Status -eq 'Up') { Say '  3. 确认首页的「虚拟网卡模式」（TUN）开着（现在是开的）。' }
     else { Say '  3. 回首页打开「虚拟网卡模式」（TUN；第一次会要求安装服务）。' }
     Say '     不使用代理时，在托盘或「订阅」页点一下「安全直连」（保持「规则」模式与 TUN 开启，勿切首页的「直连」模式），即可直连上网并封死 AI / KYC / Google 防泄露。'

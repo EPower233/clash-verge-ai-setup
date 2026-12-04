@@ -2,6 +2,25 @@
     type: inline
     behavior: classical
     payload:
+      # Google 全系核心域名与 .google 专属顶级域（配合下方 GEOSITE / GEOIP 策略全量进 AI 组）
+      - DOMAIN-SUFFIX,google
+      - DOMAIN-SUFFIX,google.com
+      - DOMAIN-SUFFIX,googleapis.com
+      - DOMAIN-SUFFIX,googleusercontent.com
+      - DOMAIN-SUFFIX,gstatic.com
+      - DOMAIN-SUFFIX,youtube.com
+      - DOMAIN-SUFFIX,youtu.be
+      - DOMAIN-SUFFIX,ytimg.com
+      - DOMAIN-SUFFIX,googlevideo.com
+      - DOMAIN-SUFFIX,ggpht.com
+      - DOMAIN-SUFFIX,gvt1.com
+      - DOMAIN-SUFFIX,gvt2.com
+      - DOMAIN-SUFFIX,1e100.net
+      - DOMAIN-SUFFIX,recaptcha.net
+      - DOMAIN-SUFFIX,gmail.com
+      - DOMAIN-SUFFIX,g.co
+      - DOMAIN-SUFFIX,goo.gl
+      - DOMAIN-SUFFIX,deepmind.com
       # Claude / Anthropic
       - DOMAIN-SUFFIX,anthropic.com
       - DOMAIN-SUFFIX,claude.ai
