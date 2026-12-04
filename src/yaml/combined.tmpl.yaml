@@ -58,11 +58,15 @@ rule-providers:
       - DOMAIN-SUFFIX,statsigapi.net
       - DOMAIN,api.statsig.com
       - DOMAIN-SUFFIX,featuregates.org
+      - DOMAIN-SUFFIX,prodregistryv2.org
+      - DOMAIN-SUFFIX,beyondwickedmapping.org
       - DOMAIN,browser-intake-us5-datadoghq.com
       - DOMAIN-KEYWORD,datadog
       - DOMAIN-KEYWORD,sift
       - DOMAIN-SUFFIX,intercom.io
       - DOMAIN-SUFFIX,intercomcdn.com
+      - DOMAIN-SUFFIX,segment.io
+      - DOMAIN-SUFFIX,segment.com
       - DOMAIN,cdn.usefathom.com
 {{SHARED_AI_EXCLUDE}}
   ai-list:

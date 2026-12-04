@@ -46,9 +46,20 @@ rule-providers:
       - DOMAIN-SUFFIX,deepmind.com
       # Claude / Anthropic
       - DOMAIN-SUFFIX,anthropic.com
+      - DOMAIN-SUFFIX,anthropic.io
+      - DOMAIN-SUFFIX,anthropic.team
       - DOMAIN-SUFFIX,claude.ai
       - DOMAIN-SUFFIX,claude.com
       - DOMAIN-SUFFIX,clau.de
+      - DOMAIN-SUFFIX,claude.codes
+      - DOMAIN-SUFFIX,claude.app
+      - DOMAIN-SUFFIX,claude.dev
+      - DOMAIN-SUFFIX,claude.new
+      - DOMAIN-SUFFIX,claude.site
+      - DOMAIN-SUFFIX,claudeacademy.com
+      - DOMAIN-SUFFIX,chatbotclaude.com
+      - DOMAIN-SUFFIX,claudepages.dev
+      - DOMAIN-SUFFIX,claudestudio.com
       - DOMAIN-SUFFIX,claudemcpclient.com
       - DOMAIN-SUFFIX,claudemcpcontent.com
       - DOMAIN-SUFFIX,claudeusercontent.com
@@ -58,6 +69,8 @@ rule-providers:
       - DOMAIN,anthropic-com.ghost.io
       # AI 身份与资格核验（KYC：Claude / OpenAI 用的 Persona、Gemini 等用的 SheerID，以及常见海外证件核验）
       - DOMAIN-SUFFIX,withpersona.com
+      - DOMAIN-SUFFIX,withpersona-cdn.com
+      - DOMAIN-SUFFIX,persona.com
       - DOMAIN-SUFFIX,personacdn.com
       - DOMAIN-SUFFIX,persona-cdn.com
       - DOMAIN-SUFFIX,sheerid.com
